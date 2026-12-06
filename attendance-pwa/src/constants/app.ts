@@ -1,6 +1,6 @@
 import type { DayOfWeek } from '@/types';
 
-export const APP_NAME = 'AttendAI';
+export const APP_NAME = 'AttendanceOS';
 export const APP_TAGLINE = 'Student Attendance & AI Timetable Manager';
 export const DEFAULT_ATTENDANCE_TARGET = 75;
 

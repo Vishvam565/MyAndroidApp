@@ -2,9 +2,11 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import App from '@/App';
+import { applyThemeToDocument, getInitialTheme } from '@/hooks/theme';
 import { initPwaServiceWorker } from '@/services';
 import './index.css';
 
+applyThemeToDocument(getInitialTheme());
 initPwaServiceWorker();
 
 const rootElement = document.getElementById('root');

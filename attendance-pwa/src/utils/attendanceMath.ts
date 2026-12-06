@@ -1,4 +1,7 @@
 import { DEFAULT_ATTENDANCE_TARGET } from '@/constants';
+import type { AttendanceRecord } from '@/types';
+
+import { calculateAttendanceMetrics } from './attendanceCalculationEngine';
 
 export interface AttendanceStats {
   attended: number;
@@ -8,6 +11,13 @@ export interface AttendanceStats {
   isOnTrack: boolean;
   safeBunks: number;
   classesNeededToRecover: number;
+}
+
+export interface AttendanceRecordBreakdown extends AttendanceStats {
+  presentCount: number;
+  absentCount: number;
+  cancelledCount: number;
+  notMarkedCount: number;
 }
 
 /**
@@ -51,5 +61,39 @@ export function calculateAttendanceStats(
     isOnTrack,
     safeBunks,
     classesNeededToRecover,
+  };
+}
+
+/**
+ * Delegates to the independent Attendance Calculation Engine while preserving
+ * compatibility with existing UI callers.
+ */
+export function summarizeAttendanceRecords(
+  records: readonly (Pick<AttendanceRecord, 'status'> &
+    Partial<Pick<AttendanceRecord, 'subjectId' | 'date' | 'slotType'>>)[],
+  targetPercentage: number = DEFAULT_ATTENDANCE_TARGET,
+): AttendanceRecordBreakdown {
+  const metrics = calculateAttendanceMetrics(
+    records.map((r) => ({
+      subjectId: r.subjectId ?? 'unknown',
+      date: r.date ?? '1970-01-01',
+      status: r.status,
+      slotType: r.slotType,
+    })),
+    { targetPercentage },
+  );
+
+  return {
+    attended: metrics.presentCount,
+    conducted: metrics.totalEligibleSessions,
+    percentage: metrics.totalEligibleSessions === 0 ? 100 : metrics.percentage,
+    targetPercentage: metrics.targetPercentage,
+    isOnTrack: metrics.isOnTrack,
+    safeBunks: metrics.safeBunks,
+    classesNeededToRecover: metrics.classesNeededToRecover,
+    presentCount: metrics.presentCount,
+    absentCount: metrics.absentCount,
+    cancelledCount: metrics.cancelledCount,
+    notMarkedCount: metrics.pendingCount,
   };
 }

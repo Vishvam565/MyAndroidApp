@@ -1,5 +1,5 @@
-import { OnboardingIntroCard } from '@/features/onboarding';
+import { OnboardingFlow } from '@/features/onboarding';
 
 export function OnboardingPage() {
-  return <OnboardingIntroCard />;
+  return <OnboardingFlow />;
 }

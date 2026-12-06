@@ -4,15 +4,30 @@ export type ISOTimestamp = string; // ISO-8601 UTC timestamp
 
 export type DayOfWeek = 0 | 1 | 2 | 3 | 4 | 5 | 6; // 0 = Sunday ... 6 = Saturday
 
-export type AttendanceStatus = 'present' | 'absent' | 'cancelled' | 'excused';
+export type AttendanceStatus = 'PRESENT' | 'ABSENT' | 'CANCELLED' | 'NOT_MARKED';
 
-export type AIImportStatus = 'pending' | 'parsed' | 'applied' | 'failed';
+export type AIImportStatus = 'pending' | 'parsed' | 'verified' | 'applied' | 'failed';
+
+export interface StudentProfileInput {
+  studentName?: string;
+  collegeName: string;
+  department: string;
+  semester: string;
+  division: string;
+  batch: string;
+  academicYear: string;
+  defaultTargetPercentage?: number;
+}
 
 export interface StudentProfile {
   id: string;
-  fullName: string;
-  institution?: string;
-  program?: string;
+  studentName?: string;
+  collegeName: string;
+  department: string;
+  semester: string;
+  division: string;
+  batch: string;
+  academicYear: string;
   defaultTargetPercentage: number;
   onboardingCompleted: boolean;
   createdAt: ISOTimestamp;
@@ -50,7 +65,12 @@ export interface TimetableSlot {
   startTime: Time24HourString;
   endTime: Time24HourString;
   room?: string;
+  faculty?: string;
+  division?: string;
+  batch?: string;
   slotType?: 'lecture' | 'lab' | 'tutorial';
+  isVerified?: boolean;
+  sourceDraftId?: string;
   createdAt: ISOTimestamp;
   updatedAt: ISOTimestamp;
 }
@@ -59,11 +79,18 @@ export interface AttendanceRecord {
   id: string;
   semesterId: string;
   subjectId: string;
-  slotId?: string;
+  slotId: string;
   date: ISODateString;
   status: AttendanceStatus;
+  slotType?: 'lecture' | 'lab' | 'tutorial';
+  startTime?: Time24HourString;
+  endTime?: Time24HourString;
+  subjectCode?: string;
+  subjectName?: string;
   notes?: string;
   markedAt: ISOTimestamp;
+  updatedAt: ISOTimestamp;
+  editCount?: number;
 }
 
 export interface AcademicHoliday {
@@ -74,12 +101,34 @@ export interface AcademicHoliday {
   createdAt: ISOTimestamp;
 }
 
+export type TimetableExceptionType = 'cancelled' | 'rescheduled' | 'extra';
+
+export interface TimetableException {
+  id: string;
+  semesterId: string;
+  date: ISODateString;
+  slotId?: string;
+  subjectId?: string;
+  type: TimetableExceptionType;
+  newStartTime?: Time24HourString;
+  newEndTime?: Time24HourString;
+  newRoom?: string;
+  newFaculty?: string;
+  slotType?: 'lecture' | 'lab' | 'tutorial';
+  division?: string;
+  batch?: string;
+  reason?: string;
+  createdAt: ISOTimestamp;
+  updatedAt: ISOTimestamp;
+}
+
 export interface AIImportJob {
   id: string;
   sourceType: 'image' | 'pdf' | 'text';
   fileName?: string;
   rawInputPreview: string;
   status: AIImportStatus;
+  extractionResultJson?: string;
   errorMessage?: string;
   createdAt: ISOTimestamp;
   updatedAt: ISOTimestamp;
@@ -96,6 +145,7 @@ export interface DatabaseHealthSummary {
     timetableSlots: number;
     attendanceRecords: number;
     holidays: number;
+    timetableExceptions: number;
     aiImportJobs: number;
   };
 }

@@ -10,9 +10,10 @@ export function OfflineBanner() {
   return (
     <div
       role="status"
-      className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-center text-xs font-medium text-amber-900"
+      className="border-b border-aos-border bg-[#102442] px-4 py-1.5 text-center text-xs font-semibold text-white dark:bg-[#121214]"
     >
-      Offline mode active — changes stay saved locally in IndexedDB.
+      <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-aos-yellow" />
+      Offline mode — viewing local IndexedDB schedule &amp; attendance.
     </div>
   );
 }

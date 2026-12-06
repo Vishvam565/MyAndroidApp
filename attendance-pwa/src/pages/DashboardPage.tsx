@@ -1,11 +1,5 @@
-import { PageHeader } from '@/components';
-import { DashboardSummaryCard } from '@/features/dashboard';
+import { DashboardView } from '@/features/dashboard';
 
 export function DashboardPage() {
-  return (
-    <div>
-      <PageHeader title="Dashboard" subtitle="Today's overview and local storage readiness" />
-      <DashboardSummaryCard />
-    </div>
-  );
+  return <DashboardView />;
 }
