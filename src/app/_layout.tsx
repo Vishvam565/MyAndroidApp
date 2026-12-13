@@ -1,18 +1,231 @@
-import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
-import * as SplashScreen from 'expo-splash-screen';
-import { useColorScheme } from 'react-native';
+import {
+  DefaultTheme,
+  Stack,
+  ThemeProvider,
+  useRouter,
+  useSegments,
+} from "expo-router";
+import * as SplashScreen from "expo-splash-screen";
+import { StatusBar } from "expo-status-bar";
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 
-import { AnimatedSplashOverlay } from '@/components/animated-icon';
-import AppTabs from '@/components/app-tabs';
+import { PALETTES } from "@/constants/palette";
+import { ThemeToggleButton } from "@/components/ThemeToggleButton";
+import { AnimatedSplashOverlay } from "@/components/AnimatedSplashOverlay";
+import { AttendanceProvider, useAttendance } from "@/context/AttendanceContext";
+import { getStartupRedirect } from "@/utils/startupFlow";
 
-SplashScreen.preventAutoHideAsync();
+export { ErrorBoundary } from "expo-router";
 
-export default function TabLayout() {
-  const colorScheme = useColorScheme();
+void SplashScreen.preventAutoHideAsync();
+
+function RootNavigator() {
+  const {
+    isHydrated,
+    isStartupProfileResolved,
+    storageError,
+    retryHydration,
+    resolvedTheme,
+    state,
+    syncStatus,
+  } =
+    useAttendance();
+  const router = useRouter();
+  const segments = useSegments();
+  const palette = PALETTES[resolvedTheme];
+  const [introVisible, setIntroVisible] = useState(true);
+
+  const handleIntroFinished = useCallback(() => {
+    setIntroVisible(false);
+  }, []);
+
+  useEffect(() => {
+    if (isHydrated) {
+      void SplashScreen.hideAsync();
+    }
+  }, [isHydrated]);
+
+  useEffect(() => {
+    if (!isHydrated || storageError) return;
+    const destination = getStartupRedirect({
+      isHydrated,
+      isAuthenticated: Boolean(syncStatus.userId),
+      isProfileResolved: isStartupProfileResolved,
+      onboardingCompleted: Boolean(state.profile?.onboardingCompleted),
+      currentSegment: segments[0],
+    });
+    if (destination) router.replace(destination);
+  }, [
+    isHydrated,
+    isStartupProfileResolved,
+    storageError,
+    state.profile?.onboardingCompleted,
+    syncStatus.userId,
+    segments,
+    router,
+  ]);
+
+  if (!isHydrated) {
+    return (
+      <View
+        style={{
+          flex: 1,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: palette.background,
+        }}
+      >
+        <ActivityIndicator size="large" color={palette.primary} />
+      </View>
+    );
+  }
+
+  if (storageError) {
+    return (
+      <View
+        style={[
+          styles.storageErrorWrap,
+          { backgroundColor: palette.background },
+        ]}
+      >
+        <View
+          style={[
+            styles.storageErrorCard,
+            { backgroundColor: palette.card, borderColor: palette.border },
+          ]}
+        >
+          <Text style={[styles.storageErrorTitle, { color: palette.text }]}>
+            Local Storage Initialization Error
+          </Text>
+          <Text
+            style={[styles.storageErrorBody, { color: palette.textSecondary }]}
+          >
+            {storageError}
+          </Text>
+          <Text style={[styles.storageErrorHint, { color: palette.textMuted }]}>
+            No existing attendance or timetable data has been deleted or
+            modified.
+          </Text>
+          <Pressable
+            onPress={() => void retryHydration()}
+            style={[styles.retryBtn, { backgroundColor: palette.primary }]}
+          >
+            <Text style={[styles.retryBtnText, { color: palette.accentText }]}>
+              Retry Initialization
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
+  const navTheme = {
+    ...DefaultTheme,
+    colors: {
+      ...DefaultTheme.colors,
+      primary: palette.primary,
+      background: palette.background,
+      card: palette.card,
+      text: palette.text,
+      border: palette.border,
+      notification: palette.primary,
+    },
+  };
+
   return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <AnimatedSplashOverlay />
-      <AppTabs />
+    <ThemeProvider value={navTheme}>
+      <StatusBar style={resolvedTheme === "dark" ? "light" : "dark"} />
+      <>
+        <View style={{ flex: 1 }}>
+          <Stack
+            screenOptions={{
+              headerRight: () => <ThemeToggleButton />,
+              headerStyle: {
+                backgroundColor: palette.background,
+              },
+              headerTintColor: palette.text,
+              headerTitleStyle: { fontWeight: "700", color: palette.text },
+              headerShadowVisible: false,
+              contentStyle: { backgroundColor: palette.background },
+            }}
+          >
+            <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+            <Stack.Screen
+              name="onboarding"
+              options={{ headerShown: false, gestureEnabled: false }}
+            />
+            <Stack.Screen
+              name="auth"
+              options={{ title: "Cloud Sync Sign In", presentation: "modal" }}
+            />
+            <Stack.Screen
+              name="timetable-import"
+              options={{ title: "Import Timetable", presentation: "modal" }}
+            />
+            <Stack.Screen
+              name="subject/[id]"
+              options={{ title: "Subject Details" }}
+            />
+          </Stack>
+        </View>
+        {isHydrated && introVisible ? (
+          <AnimatedSplashOverlay onFinished={handleIntroFinished} />
+        ) : null}
+      </>
     </ThemeProvider>
   );
 }
+
+export default function RootLayout() {
+  return (
+    <AttendanceProvider>
+      <RootNavigator />
+    </AttendanceProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  storageErrorWrap: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 20,
+  },
+  storageErrorCard: {
+    width: "100%",
+    maxWidth: 420,
+    borderWidth: 1,
+    borderRadius: 18,
+    padding: 20,
+    gap: 10,
+  },
+  storageErrorTitle: {
+    fontSize: 18,
+    fontWeight: "800",
+  },
+  storageErrorBody: {
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  storageErrorHint: {
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  retryBtn: {
+    marginTop: 6,
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: "center",
+  },
+  retryBtnText: {
+    fontSize: 14,
+    fontWeight: "700",
+  },
+});

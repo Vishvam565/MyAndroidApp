@@ -1,0 +1,247 @@
+import type { DayOfWeek, DetectedSessionType, ParsedTimetableRecord } from '@/types/domain';
+
+const DAY_PATTERNS: readonly { regex: RegExp; day: DayOfWeek; label: string }[] = [
+  { regex: /\b(mon|monday)\b/i, day: 1, label: 'Monday' },
+  { regex: /\b(tue|tues|tuesday)\b/i, day: 2, label: 'Tuesday' },
+  { regex: /\b(wed|wednesday)\b/i, day: 3, label: 'Wednesday' },
+  { regex: /\b(thu|thur|thurs|thursday)\b/i, day: 4, label: 'Thursday' },
+  { regex: /\b(fri|friday)\b/i, day: 5, label: 'Friday' },
+  { regex: /\b(sat|saturday)\b/i, day: 6, label: 'Saturday' },
+  { regex: /\b(sun|sunday)\b/i, day: 0, label: 'Sunday' },
+];
+
+const BREAK_CELL_REGEX = /\b(lunch|break|recess|holiday|free)\b/i;
+
+const TIME_RANGE_REGEX =
+  /(\d{1,2})[:.](\d{2})\s*(am|pm)?\s*(?:-|–|—|to)\s*(\d{1,2})[:.](\d{2})\s*(am|pm)?/i;
+
+const SUBJECT_CODE_REGEX = /\b([A-Z]{2,5}[-\s]?\d{2,4}[A-Z]?|\d{2}[A-Z]{2,4}\d{2,4})\b/;
+const DIVISION_REGEX = /\b(?:div(?:ision)?)\s*[-:.]?\s*([A-Z0-9]{1,6})\b/i;
+const BATCH_REGEX = /\b(?:batch)\s*[-:.]?\s*([A-Z0-9]{1,6})\b|\b([A-Z]\d)\b/i;
+const ROOM_REGEX =
+  /\b(?:room|rm|lh|cr|lab|hall)\s*[-:.]?\s*([A-Z0-9-]{1,10})\b|\b([A-Z]{1,3}-\d{2,4})\b/i;
+
+export interface ParsedTimeRange {
+  startTime: string;
+  endTime: string;
+  ambiguous: boolean;
+}
+
+export function detectDayOfWeek(text: string): { day: DayOfWeek; label: string } | null {
+  for (const entry of DAY_PATTERNS) {
+    if (entry.regex.test(text)) {
+      return { day: entry.day, label: entry.label };
+    }
+  }
+  return null;
+}
+
+function to24Hour(hour: number, minute: number, meridiem?: string): string | null {
+  if (minute < 0 || minute > 59 || hour < 0 || hour > 23) return null;
+
+  let normalizedHour = hour;
+  const mer = meridiem?.toLowerCase();
+
+  if (mer === 'pm' && normalizedHour < 12) {
+    normalizedHour += 12;
+  } else if (mer === 'am' && normalizedHour === 12) {
+    normalizedHour = 0;
+  }
+
+  return `${String(normalizedHour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+export function detectTimeRange(text: string): ParsedTimeRange | null {
+  const match = TIME_RANGE_REGEX.exec(text);
+  if (!match) return null;
+
+  const startHour = Number(match[1]);
+  const startMin = Number(match[2]);
+  const startMer = match[3];
+  const endHour = Number(match[4]);
+  const endMin = Number(match[5]);
+  const endMer = match[6] ?? startMer;
+
+  let inferredStartMer = startMer;
+  let inferredEndMer = endMer;
+  let ambiguous = false;
+
+  if (!startMer && !match[6]) {
+    if (startHour >= 1 && startHour <= 6) {
+      inferredStartMer = 'pm';
+      inferredEndMer = 'pm';
+      ambiguous = true;
+    } else if (endHour >= 1 && endHour <= 6 && startHour >= 11) {
+      inferredEndMer = 'pm';
+      ambiguous = true;
+    }
+  }
+
+  const startTime = to24Hour(startHour, startMin, inferredStartMer);
+  const endTime = to24Hour(endHour, endMin, inferredEndMer);
+  if (!startTime || !endTime) return null;
+
+  return { startTime, endTime, ambiguous };
+}
+
+export function detectSessionType(text: string): DetectedSessionType {
+  if (/\b(practical|lab|pr|workshop)\b/i.test(text)) return 'practical';
+  if (/\b(tutorial|tut)\b/i.test(text)) return 'tutorial';
+  if (/\b(theory|lecture|lec|th)\b/i.test(text)) return 'theory';
+  return 'unknown';
+}
+
+export function detectDivisionAndBatch(text: string): {
+  division: string | null;
+  batch: string | null;
+} {
+  const divMatch = DIVISION_REGEX.exec(text);
+  const batchMatch = BATCH_REGEX.exec(text);
+  const division = divMatch?.[1] ? divMatch[1].toUpperCase() : null;
+  const rawBatch = batchMatch?.[1] ?? batchMatch?.[2] ?? null;
+  const batch = rawBatch ? rawBatch.toUpperCase() : null;
+  return { division, batch };
+}
+
+export function detectRoom(text: string): string | null {
+  const match = ROOM_REGEX.exec(text);
+  return match ? (match[0] ?? '').trim() : null;
+}
+
+export function detectSubjectCodeAndName(text: string): {
+  subjectCode: string | null;
+  subjectName: string | null;
+} {
+  let working = text
+    .replace(TIME_RANGE_REGEX, ' ')
+    .replace(DIVISION_REGEX, ' ')
+    .replace(BATCH_REGEX, ' ')
+    .replace(ROOM_REGEX, ' ');
+
+  for (const dayPattern of DAY_PATTERNS) {
+    working = working.replace(dayPattern.regex, ' ');
+  }
+
+  working = working.replace(
+    /\b(theory|practical|lab|tutorial|tut|lecture|lec|th|pr|day|days|time|timing|timings|slot|period|subject|course)\b/gi,
+    ' ',
+  );
+
+  const codeMatch = SUBJECT_CODE_REGEX.exec(working);
+  const subjectCode = codeMatch?.[1] ? codeMatch[1].replace(/\s+/g, '').toUpperCase() : null;
+  if (codeMatch) {
+    working = working.replace(codeMatch[0], ' ');
+  }
+
+  const cleanedName = working
+    .replace(/[|()[\]{}•,:/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return {
+    subjectCode,
+    subjectName: cleanedName.length >= 2 ? cleanedName : null,
+  };
+}
+
+function buildRecord(params: {
+  id: string;
+  day: { day: DayOfWeek; label: string } | null;
+  timeRange: ParsedTimeRange | null;
+  rawText: string;
+}): ParsedTimetableRecord {
+  const warnings: string[] = [];
+  const { subjectCode, subjectName } = detectSubjectCodeAndName(params.rawText);
+  const detectedType = detectSessionType(params.rawText);
+  const sessionType: DetectedSessionType = detectedType === 'unknown' ? 'theory' : detectedType;
+  const { division, batch } = detectDivisionAndBatch(params.rawText);
+  const room = detectRoom(params.rawText);
+
+  if (!params.day) warnings.push('Day of week missing; please select.');
+  if (!params.timeRange) warnings.push('Time range missing or unreadable.');
+  else if (params.timeRange.ambiguous) warnings.push('Verify 24-hour time conversion.');
+  if (!subjectName && !subjectCode) warnings.push('Subject name/code missing.');
+  else if (!subjectName) warnings.push('Only subject code detected; verify subject name.');
+
+  let confidence = 90;
+  if (!params.day) confidence -= 22;
+  if (!params.timeRange) confidence -= 22;
+  if (!subjectName && !subjectCode) confidence -= 25;
+  if (detectedType === 'unknown') confidence -= 6;
+  confidence = Math.max(20, Math.min(99, Math.round(confidence)));
+
+  return {
+    id: params.id,
+    dayOfWeek: params.day?.day ?? null,
+    dayLabel: params.day?.label,
+    startTime: params.timeRange?.startTime ?? null,
+    endTime: params.timeRange?.endTime ?? null,
+    subjectCode,
+    subjectName,
+    sessionType,
+    division,
+    batch,
+    room,
+    faculty: null,
+    rawText: params.rawText.trim(),
+    confidence,
+    warnings,
+    needsReview: warnings.length > 0 || confidence < 75,
+  };
+}
+
+export function parseTimetableText(input: string): {
+  records: ParsedTimetableRecord[];
+  warnings: string[];
+  overallConfidence: number;
+} {
+  const lines = input
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const records: ParsedTimetableRecord[] = [];
+  let currentDay: { day: DayOfWeek; label: string } | null = null;
+  let counter = 1;
+
+  for (const line of lines) {
+    if (BREAK_CELL_REGEX.test(line)) continue;
+
+    const lineDay = detectDayOfWeek(line);
+    const timeRange = detectTimeRange(line);
+
+    if (lineDay && !timeRange && line.split(/\s+/).length <= 3) {
+      currentDay = lineDay;
+      continue;
+    }
+
+    const effectiveDay = lineDay ?? currentDay;
+    if (effectiveDay || timeRange) {
+      records.push(
+        buildRecord({
+          id: `parsed-${counter++}`,
+          day: effectiveDay,
+          timeRange,
+          rawText: line,
+        }),
+      );
+    }
+  }
+
+  const warnings: string[] = [];
+  if (records.length === 0) {
+    warnings.push('No timetable rows detected. Try lines like: "Mon 09:00-10:00 CS301 Operating Systems LH-201".');
+  }
+
+  const flagged = records.filter((r) => r.needsReview).length;
+  if (flagged > 0) {
+    warnings.push(`${flagged} ${flagged === 1 ? 'entry needs' : 'entries need'} quick verification.`);
+  }
+
+  const overallConfidence =
+    records.length > 0
+      ? Math.round(records.reduce((sum, r) => sum + r.confidence, 0) / records.length)
+      : 0;
+
+  return { records, warnings, overallConfidence };
+}

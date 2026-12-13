@@ -1,0 +1,427 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function hasOwnerStampOnCreate(userId, data) {
+      return data.ownerUid == userId;
+    }
+
+    // Called only by update rules. A legacy unstamped document may be stamped
+    // by its path owner, but an existing non-matching ownerUid is immutable.
+    function hasOwnerStampOnUpdate(userId, data) {
+      return data.ownerUid == userId
+        && (!('ownerUid' in resource.data) || resource.data.ownerUid == userId);
+    }
+
+    function hasOnlyRequiredFields(data, allowed, required) {
+      return data.keys().hasOnly(allowed) && data.keys().hasAll(required);
+    }
+
+    function isShortString(value, minLength, maxLength) {
+      return value is string
+        && value.size() >= minLength
+        && value.size() <= maxLength;
+    }
+
+    function isOptionalString(data, field, maxLength) {
+      return !(field in data)
+        || data[field] == null
+        || isShortString(data[field], 0, maxLength);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] == null || data[field] is bool;
+    }
+
+    function isOptionalNumber(data, field, minValue, maxValue) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is number
+          && data[field] >= minValue
+          && data[field] <= maxValue);
+    }
+
+    function isOptionalNonNegativeInt(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is int && data[field] >= 0);
+    }
+
+    function isIsoDate(value) {
+      return value is string
+        && value.matches('^\\d{4}-(?:(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12]\\d|3[01])|(?:04|06|09|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-9]))$');
+    }
+
+    // The app uses new Date().toISOString(), not Firestore Timestamp, for these
+    // domain timestamps. cloudSyncedAt is the serverTimestamp() field.
+    function isAppIsoTimestamp(value) {
+      return value is string
+        && value.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$');
+    }
+
+    function isTime24(value) {
+      return value is string && value.matches('^([01]\\d|2[0-3]):[0-5]\\d$');
+    }
+
+    function isSoftDeleted(data) {
+      return 'deletedAt' in data && isAppIsoTimestamp(data.deletedAt);
+    }
+
+    function validSyncMetadataOnCreate(data, userId) {
+      return data.ownerUid == userId
+        && isShortString(data.deviceId, 1, 128)
+        && hasMonotonicRevisionOnCreate(data)
+        && data.cloudSyncedAt is timestamp;
+    }
+
+    function validSyncMetadataOnUpdate(data, userId) {
+      return hasOwnerStampOnUpdate(userId, data)
+        && isShortString(data.deviceId, 1, 128)
+        && hasMonotonicRevisionOnUpdate(data)
+        && data.cloudSyncedAt is timestamp;
+    }
+
+    function hasMonotonicRevisionOnCreate(data) {
+      return data.revision is int && data.revision >= 1;
+    }
+
+    // Called only by update rules; never evaluated while a document is absent.
+    function hasMonotonicRevisionOnUpdate(data) {
+      return data.revision is int
+        && data.revision >= 1
+        && (!('revision' in resource.data)
+          || (resource.data.revision is int
+            && data.revision >= resource.data.revision));
+    }
+
+    function createdAtUnchanged(data) {
+      return !('createdAt' in resource.data)
+        || data.createdAt == resource.data.createdAt;
+    }
+
+    function validProfile(data) {
+      return hasOnlyRequiredFields(
+          data,
+          ['id', 'studentName', 'collegeName', 'department', 'semester',
+           'division', 'batch', 'academicYear', 'defaultTargetPercentage',
+           'onboardingCompleted', 'createdAt', 'updatedAt', 'ownerUid',
+           'deviceId', 'revision', 'cloudSyncedAt'],
+          ['id', 'collegeName', 'department', 'semester', 'division', 'batch',
+           'academicYear', 'defaultTargetPercentage', 'onboardingCompleted',
+           'createdAt', 'updatedAt', 'ownerUid', 'deviceId', 'revision',
+           'cloudSyncedAt'])
+        && isShortString(data.id, 1, 128)
+        && isOptionalString(data, 'studentName', 120)
+        && isShortString(data.collegeName, 1, 180)
+        && isShortString(data.department, 1, 120)
+        && isShortString(data.semester, 1, 64)
+        && isShortString(data.division, 1, 32)
+        && isShortString(data.batch, 1, 32)
+        && isShortString(data.academicYear, 1, 32)
+        && data.defaultTargetPercentage is number
+        && data.defaultTargetPercentage >= 0
+        && data.defaultTargetPercentage <= 100
+        && data.onboardingCompleted is bool
+        && isAppIsoTimestamp(data.createdAt)
+        && isAppIsoTimestamp(data.updatedAt);
+    }
+
+    function validSettings(data) {
+      return hasOnlyRequiredFields(
+          data,
+          ['theme', 'splitTheoryPractical', 'lowAttendanceAlerts', 'updatedAt',
+           'ownerUid', 'deviceId', 'revision', 'cloudSyncedAt'],
+          ['theme', 'splitTheoryPractical', 'lowAttendanceAlerts', 'updatedAt',
+           'ownerUid', 'deviceId', 'revision', 'cloudSyncedAt'])
+        && data.theme in ['light', 'dark']
+        && data.splitTheoryPractical is bool
+        && data.lowAttendanceAlerts is bool
+        && isAppIsoTimestamp(data.updatedAt);
+    }
+
+    function validSemester(data, semesterId) {
+      return hasOnlyRequiredFields(
+          data,
+          ['id', 'name', 'startDate', 'endDate', 'isActive', 'createdAt',
+           'updatedAt', 'deletedAt', 'ownerUid', 'deviceId', 'revision',
+           'cloudSyncedAt'],
+          ['id', 'name', 'startDate', 'endDate', 'isActive', 'createdAt',
+           'updatedAt', 'ownerUid', 'deviceId', 'revision', 'cloudSyncedAt'])
+        && data.id == semesterId
+        && isShortString(data.id, 1, 128)
+        && isShortString(data.name, isSoftDeleted(data) ? 0 : 1, 120)
+        && isIsoDate(data.startDate)
+        && isIsoDate(data.endDate)
+        && data.isActive is bool
+        && isAppIsoTimestamp(data.createdAt)
+        && isAppIsoTimestamp(data.updatedAt)
+        && (!( 'deletedAt' in data) || isAppIsoTimestamp(data.deletedAt));
+    }
+
+    function validSubject(data, subjectId) {
+      return hasOnlyRequiredFields(
+          data,
+          ['id', 'semesterId', 'code', 'name', 'color', 'credits',
+           'targetPercentage', 'instructor', 'createdAt', 'updatedAt',
+           'deletedAt', 'ownerUid', 'deviceId', 'revision', 'cloudSyncedAt'],
+          ['id', 'semesterId', 'code', 'name', 'color', 'createdAt', 'updatedAt',
+           'ownerUid', 'deviceId', 'revision', 'cloudSyncedAt'])
+        && data.id == subjectId
+        && isShortString(data.id, 1, 128)
+        && isShortString(data.semesterId, isSoftDeleted(data) ? 0 : 1, 128)
+        && isShortString(data.code, 0, 48)
+        && isShortString(data.name, isSoftDeleted(data) ? 0 : 1, 180)
+        && isShortString(data.color, 1, 32)
+        && isOptionalNumber(data, 'credits', 0, 50)
+        && isOptionalNumber(data, 'targetPercentage', 0, 100)
+        && isOptionalString(data, 'instructor', 120)
+        && isAppIsoTimestamp(data.createdAt)
+        && isAppIsoTimestamp(data.updatedAt)
+        && (!( 'deletedAt' in data) || isAppIsoTimestamp(data.deletedAt));
+    }
+
+    function validTimetableSlot(data, slotId) {
+      return hasOnlyRequiredFields(
+          data,
+          ['id', 'semesterId', 'subjectId', 'dayOfWeek', 'startTime', 'endTime',
+           'room', 'faculty', 'division', 'batch', 'slotType', 'isVerified',
+           'createdAt', 'updatedAt', 'deletedAt', 'ownerUid', 'deviceId',
+           'revision', 'cloudSyncedAt'],
+          ['id', 'semesterId', 'subjectId', 'dayOfWeek', 'startTime', 'endTime',
+           'createdAt', 'updatedAt', 'ownerUid', 'deviceId', 'revision',
+           'cloudSyncedAt'])
+        && data.id == slotId
+        && isShortString(data.id, 1, 128)
+        && isShortString(data.semesterId, isSoftDeleted(data) ? 0 : 1, 128)
+        && isShortString(data.subjectId, isSoftDeleted(data) ? 0 : 1, 128)
+        && data.dayOfWeek is int
+        && data.dayOfWeek >= 0
+        && data.dayOfWeek <= 6
+        && isTime24(data.startTime)
+        && isTime24(data.endTime)
+        && isOptionalString(data, 'room', 80)
+        && isOptionalString(data, 'faculty', 120)
+        && isOptionalString(data, 'division', 32)
+        && isOptionalString(data, 'batch', 32)
+        && (!( 'slotType' in data) || data.slotType == null
+          || data.slotType in ['lecture', 'lab', 'tutorial'])
+        && isOptionalBool(data, 'isVerified')
+        && isAppIsoTimestamp(data.createdAt)
+        && isAppIsoTimestamp(data.updatedAt)
+        && (!( 'deletedAt' in data) || isAppIsoTimestamp(data.deletedAt));
+    }
+
+    function validAttendance(data, recordKey) {
+      return hasOnlyRequiredFields(
+          data,
+          ['id', 'semesterId', 'subjectId', 'slotId', 'date', 'status',
+           'slotType', 'startTime', 'endTime', 'subjectCode', 'subjectName',
+           'notes', 'markedAt', 'createdAt', 'updatedAt', 'serverUpdatedAt',
+           'editCount', 'revision', 'baseRevision', 'deviceId', 'syncStatus',
+           'deletedAt', 'ownerUid', 'cloudSyncedAt'],
+          ['id', 'semesterId', 'subjectId', 'slotId', 'date', 'status',
+           'markedAt', 'createdAt', 'updatedAt', 'ownerUid', 'deviceId',
+           'revision', 'baseRevision', 'cloudSyncedAt'])
+        && isShortString(data.id, 1, 160)
+        && isShortString(data.semesterId, 1, 128)
+        && isShortString(data.subjectId, 1, 128)
+        && isShortString(data.slotId, 1, 128)
+        && isIsoDate(data.date)
+        && recordKey == data.date + '__' + data.slotId
+        && data.status in ['PRESENT', 'ABSENT', 'CANCELLED', 'NOT_MARKED']
+        && isOptionalString(data, 'startTime', 16)
+        && (!( 'startTime' in data) || data.startTime == null || isTime24(data.startTime))
+        && isOptionalString(data, 'endTime', 16)
+        && (!( 'endTime' in data) || data.endTime == null || isTime24(data.endTime))
+        && isOptionalString(data, 'subjectCode', 48)
+        && isOptionalString(data, 'subjectName', 180)
+        && isOptionalString(data, 'notes', 500)
+        && isAppIsoTimestamp(data.markedAt)
+        && isAppIsoTimestamp(data.createdAt)
+        && isAppIsoTimestamp(data.updatedAt)
+        && isOptionalString(data, 'serverUpdatedAt', 64)
+        && (!( 'serverUpdatedAt' in data) || data.serverUpdatedAt == null
+          || isAppIsoTimestamp(data.serverUpdatedAt))
+        && isOptionalNonNegativeInt(data, 'editCount')
+        && data.baseRevision is int
+        && data.baseRevision >= 0
+        && (!( 'slotType' in data) || data.slotType == null
+          || data.slotType in ['lecture', 'lab', 'tutorial'])
+        && (!( 'syncStatus' in data) || data.syncStatus == null
+          || data.syncStatus in ['pending', 'synced', 'conflict', 'error'])
+        && (!( 'deletedAt' in data) || isAppIsoTimestamp(data.deletedAt));
+    }
+
+    function validHoliday(data, holidayId) {
+      return hasOnlyRequiredFields(
+          data,
+          ['id', 'semesterId', 'date', 'title', 'createdAt', 'updatedAt',
+           'deletedAt', 'ownerUid', 'deviceId', 'revision', 'cloudSyncedAt'],
+          ['id', 'semesterId', 'date', 'title', 'createdAt', 'updatedAt',
+           'ownerUid', 'deviceId', 'revision', 'cloudSyncedAt'])
+        && data.id == holidayId
+        && isShortString(data.id, 1, 128)
+        && isShortString(data.semesterId, isSoftDeleted(data) ? 0 : 1, 128)
+        && (isIsoDate(data.date) || (isSoftDeleted(data) && data.date == ''))
+        && isShortString(data.title, isSoftDeleted(data) ? 0 : 1, 160)
+        && isAppIsoTimestamp(data.createdAt)
+        && isAppIsoTimestamp(data.updatedAt)
+        && (!( 'deletedAt' in data) || isAppIsoTimestamp(data.deletedAt));
+    }
+
+    function validException(data, exceptionId) {
+      return hasOnlyRequiredFields(
+          data,
+          ['id', 'semesterId', 'date', 'slotId', 'subjectId', 'type',
+           'newStartTime', 'newEndTime', 'newRoom', 'newFaculty', 'slotType',
+           'division', 'batch', 'reason', 'createdAt', 'updatedAt', 'deletedAt',
+           'ownerUid', 'deviceId', 'revision', 'cloudSyncedAt'],
+          ['id', 'semesterId', 'date', 'type', 'createdAt', 'updatedAt',
+           'ownerUid', 'deviceId', 'revision', 'cloudSyncedAt'])
+        && data.id == exceptionId
+        && isShortString(data.id, 1, 128)
+        && isShortString(data.semesterId, isSoftDeleted(data) ? 0 : 1, 128)
+        && (isIsoDate(data.date) || (isSoftDeleted(data) && data.date == ''))
+        && data.type in ['cancelled', 'rescheduled', 'extra']
+        && isOptionalString(data, 'slotId', 128)
+        && isOptionalString(data, 'subjectId', 128)
+        && isOptionalString(data, 'newStartTime', 16)
+        && (!( 'newStartTime' in data) || data.newStartTime == null || isTime24(data.newStartTime))
+        && isOptionalString(data, 'newEndTime', 16)
+        && (!( 'newEndTime' in data) || data.newEndTime == null || isTime24(data.newEndTime))
+        && isOptionalString(data, 'newRoom', 80)
+        && isOptionalString(data, 'newFaculty', 120)
+        && isOptionalString(data, 'division', 32)
+        && isOptionalString(data, 'batch', 32)
+        && isOptionalString(data, 'reason', 300)
+        && (!( 'slotType' in data) || data.slotType == null
+          || data.slotType in ['lecture', 'lab', 'tutorial'])
+        && isAppIsoTimestamp(data.createdAt)
+        && isAppIsoTimestamp(data.updatedAt)
+        && (!( 'deletedAt' in data) || isAppIsoTimestamp(data.deletedAt));
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+
+      match /meta/profile {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasOwnerStampOnCreate(userId, request.resource.data)
+          && validSyncMetadataOnCreate(request.resource.data, userId)
+          && validProfile(request.resource.data);
+        allow update: if isOwner(userId)
+          && validSyncMetadataOnUpdate(request.resource.data, userId)
+          && createdAtUnchanged(request.resource.data)
+          && validProfile(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      match /meta/settings {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasOwnerStampOnCreate(userId, request.resource.data)
+          && validSyncMetadataOnCreate(request.resource.data, userId)
+          && validSettings(request.resource.data);
+        allow update: if isOwner(userId)
+          && validSyncMetadataOnUpdate(request.resource.data, userId)
+          && validSettings(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      match /semesters/{semesterId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasOwnerStampOnCreate(userId, request.resource.data)
+          && validSyncMetadataOnCreate(request.resource.data, userId)
+          && validSemester(request.resource.data, semesterId);
+        allow update: if isOwner(userId)
+          && validSyncMetadataOnUpdate(request.resource.data, userId)
+          && createdAtUnchanged(request.resource.data)
+          && validSemester(request.resource.data, semesterId);
+        allow delete: if isOwner(userId);
+      }
+
+      match /subjects/{subjectId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasOwnerStampOnCreate(userId, request.resource.data)
+          && validSyncMetadataOnCreate(request.resource.data, userId)
+          && validSubject(request.resource.data, subjectId);
+        allow update: if isOwner(userId)
+          && validSyncMetadataOnUpdate(request.resource.data, userId)
+          && createdAtUnchanged(request.resource.data)
+          && validSubject(request.resource.data, subjectId);
+        allow delete: if isOwner(userId);
+      }
+
+      match /timetableSlots/{slotId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasOwnerStampOnCreate(userId, request.resource.data)
+          && validSyncMetadataOnCreate(request.resource.data, userId)
+          && validTimetableSlot(request.resource.data, slotId);
+        allow update: if isOwner(userId)
+          && validSyncMetadataOnUpdate(request.resource.data, userId)
+          && createdAtUnchanged(request.resource.data)
+          && validTimetableSlot(request.resource.data, slotId);
+        allow delete: if isOwner(userId);
+      }
+
+      match /attendanceRecords/{recordKey} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasOwnerStampOnCreate(userId, request.resource.data)
+          && validSyncMetadataOnCreate(request.resource.data, userId)
+          && validAttendance(request.resource.data, recordKey);
+        allow update: if isOwner(userId)
+          && validSyncMetadataOnUpdate(request.resource.data, userId)
+          && createdAtUnchanged(request.resource.data)
+          && request.resource.data.date == resource.data.date
+          && request.resource.data.slotId == resource.data.slotId
+          && validAttendance(request.resource.data, recordKey);
+        allow delete: if isOwner(userId);
+      }
+
+      match /holidays/{holidayId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasOwnerStampOnCreate(userId, request.resource.data)
+          && validSyncMetadataOnCreate(request.resource.data, userId)
+          && validHoliday(request.resource.data, holidayId);
+        allow update: if isOwner(userId)
+          && validSyncMetadataOnUpdate(request.resource.data, userId)
+          && createdAtUnchanged(request.resource.data)
+          && validHoliday(request.resource.data, holidayId);
+        allow delete: if isOwner(userId);
+      }
+
+      match /exceptions/{exceptionId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasOwnerStampOnCreate(userId, request.resource.data)
+          && validSyncMetadataOnCreate(request.resource.data, userId)
+          && validException(request.resource.data, exceptionId);
+        allow update: if isOwner(userId)
+          && validSyncMetadataOnUpdate(request.resource.data, userId)
+          && createdAtUnchanged(request.resource.data)
+          && validException(request.resource.data, exceptionId);
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // Demo data is memory-only in the app. No Firestore demo namespace is open.
+    match /demoData/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

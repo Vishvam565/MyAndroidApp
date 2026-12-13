@@ -41,3 +41,24 @@ example
 # generated native folders
 /ios
 /android
+
+
+# Debug logs
+*.log
+firestore-debug.log
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+
+# Build outputs
+build/
