@@ -45,8 +45,13 @@ firestore-debug.log
 coverage/
 *.tsbuildinfo
 
-# Editor & OS Files
+# Editor, AI Tools & OS Files
 .vscode/
+.agents/
+.claude/
+AGENTS.md
+claude-setup.md
+skills-lock.json
 .DS_Store
 Thumbs.db
 *.pem

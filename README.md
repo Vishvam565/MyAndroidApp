@@ -175,8 +175,6 @@ MyAndroidApp/
 └── vitest.config.mts
 ```
 
-*(Note: `attendance-pwa/` in the repository is a separate archived Vite/PWA folder excluded from both `tsconfig.json` and `eslint.config.js`.)*
-
 ---
 
 ## 9. Installation Requirements
