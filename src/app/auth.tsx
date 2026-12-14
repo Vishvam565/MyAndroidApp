@@ -18,7 +18,7 @@ import {
   CloudAuthForm,
   type CloudAuthSuccessPayload,
 } from "@/components/attend/CloudAuthForm";
-import { ActionButton, Badge, Card } from "@/components/attend/UiPrimitives";
+import { ActionButton, Card } from "@/components/attend/UiPrimitives";
 import { APP_NAME } from "@/constants/app";
 import { useAppPalette } from "@/constants/palette";
 import { useAttendance } from "@/context/AttendanceContext";
@@ -101,18 +101,6 @@ export default function CloudAuthScreen() {
               contentFit="cover"
               style={styles.gradient}
             />
-            <View
-              style={[
-                styles.iconBox,
-                { backgroundColor: "rgba(255,255,255,0.14)" },
-              ]}
-            >
-              <Ionicons
-                name="calendar-number-outline"
-                size={30}
-                color={p.heroAccent}
-              />
-            </View>
             <Text style={[styles.brandName, { color: p.heroText }]}>
               {APP_NAME}
             </Text>
@@ -122,7 +110,6 @@ export default function CloudAuthScreen() {
           </View>
 
           <View style={{ gap: 6 }}>
-            <Badge label="PRIVATE CLOUD SYNC" tone="primary" />
             <Text style={[styles.title, { color: p.text }]}>
               {syncStatus.userId ? "Cloud Account Active" : "Welcome Back"}
             </Text>
@@ -137,7 +124,7 @@ export default function CloudAuthScreen() {
                 Signed in as {syncStatus.userEmail || "Student"}
               </Text>
               <Text style={[styles.signedSub, { color: p.textSecondary }]}>
-                Your local offline cache is connected to Cloud Firestore.
+                Your local offline cache is connected to Cloud Sync.
               </Text>
               <ActionButton
                 title="Continue"
@@ -191,14 +178,6 @@ const styles = StyleSheet.create({
     paddingVertical: 25,
     paddingHorizontal: 18,
     gap: 8,
-  },
-  iconBox: {
-    width: 64,
-    height: 64,
-    borderRadius: 20,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 4,
   },
   brandName: { fontSize: 25, fontWeight: "800", letterSpacing: -0.5 },
   brandSubtitle: { fontSize: 13, opacity: 0.82 },

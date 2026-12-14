@@ -368,6 +368,15 @@ export function buildEngineSessionsFromSchedule(params: {
 
   for (const rec of params.attendanceRecords) {
     if (rec.deletedAt) continue;
+    if (params.semesterStartDate && rec.date < params.semesterStartDate) continue;
+    const recSemester = semesterById.get(rec.semesterId);
+    if (
+      recSemester &&
+      (rec.date < recSemester.startDate ||
+        (recSemester.endDate && rec.date > recSemester.endDate))
+    ) {
+      continue;
+    }
     const key = `${rec.date}__${rec.slotId}`;
     seenKeys.add(key);
     const subject = subjectMap.get(rec.subjectId);

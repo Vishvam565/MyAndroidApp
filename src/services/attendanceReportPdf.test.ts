@@ -14,7 +14,7 @@ function makeSemester(id: string, name: string, yearStart: string): Semester {
     id,
     name,
     startDate: `${yearStart}-01-01`,
-    endDate: `${yearStart}-12-31`,
+    endDate: `${Number(yearStart) + 1}-06-30`,
     isActive: id === 'sem-4',
     createdAt: stamp,
     updatedAt: stamp,
@@ -316,5 +316,169 @@ describe('AttendanceOS report data and PDF HTML', () => {
     expect(html).toContain('Faculty workshop');
     expect(html).toContain('C-201');
     expect(html).toContain('B1');
+  });
+
+  it('excludes pre-semester-start attendance, holidays, and unrecorded slots while keeping all attendance from semester start onward', () => {
+    const sem14: Semester = {
+      id: 'sem-14',
+      name: 'Semester 4',
+      startDate: '2026-12-14',
+      endDate: '2027-05-14',
+      isActive: true,
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+
+    const state = makeState({
+      semesters: [sem14],
+      subjects: [makeSubject('cs401', 'sem-14', 'Operating Systems')],
+      slots: [
+        {
+          id: 'slot-mon',
+          semesterId: 'sem-14',
+          subjectId: 'cs401',
+          dayOfWeek: 1,
+          startTime: '09:00',
+          endTime: '10:00',
+          division: 'A',
+          slotType: 'lecture',
+          isVerified: true,
+          createdAt: stamp,
+          updatedAt: stamp,
+        },
+        {
+          id: 'slot-tue',
+          semesterId: 'sem-14',
+          subjectId: 'cs401',
+          dayOfWeek: 2,
+          startTime: '10:00',
+          endTime: '11:00',
+          division: 'A',
+          slotType: 'lecture',
+          isVerified: true,
+          createdAt: stamp,
+          updatedAt: stamp,
+        },
+      ],
+      attendanceRecords: [
+        makeRecord('before-1', 'sem-14', 'cs401', 'ABSENT', 'lecture', '2026-12-07'),
+        makeRecord('before-2', 'sem-14', 'cs401', 'PRESENT', 'lecture', '2026-12-13'),
+        makeRecord('on-start', 'sem-14', 'cs401', 'PRESENT', 'lecture', '2026-12-14'),
+        makeRecord('after-start', 'sem-14', 'cs401', 'PRESENT', 'lecture', '2026-12-15'),
+      ],
+      holidays: [
+        {
+          id: 'hol-before',
+          semesterId: 'sem-14',
+          date: '2026-12-10',
+          title: 'Pre-Semester Holiday',
+          createdAt: stamp,
+        },
+        {
+          id: 'hol-after',
+          semesterId: 'sem-14',
+          date: '2026-12-16',
+          title: 'Semester Holiday',
+          createdAt: stamp,
+        },
+      ],
+    });
+
+    const report = buildAttendanceReport(
+      state,
+      { ...DEFAULT_REPORT_FILTERS, semesterId: 'sem-14' },
+      { todayISO: '2026-12-16', generatedAt: new Date(stamp) },
+    );
+
+    expect(report.sessions.every((s) => s.date >= '2026-12-14')).toBe(true);
+    expect(report.sessions.map((s) => s.date)).not.toContain('2026-12-07');
+    expect(report.sessions.map((s) => s.date)).not.toContain('2026-12-13');
+    expect(report.attendance.overall.presentCount).toBe(2);
+    expect(report.attendance.overall.absentCount).toBe(0);
+    expect(report.attendance.overall.percentage).toBe(100);
+    expect(report.holidays.map((h) => h.title)).toEqual(['Semester Holiday']);
+
+    const html = buildAttendanceReportHtml(report);
+    expect(html).not.toContain('07 Dec 2026');
+    expect(html).not.toContain('13 Dec 2026');
+    expect(html).not.toContain('Pre-Semester Holiday');
+    expect(html).toContain('14 Dec 2026');
+    expect(html).toContain('15 Dec 2026');
+    expect(html).toContain('Semester Holiday');
+  });
+
+  it('Test A/C/D/E: filters 14 September start & end boundaries, separates theory/practical, and excludes other semesters', () => {
+    const semCurrent: Semester = {
+      id: 'sem-sep',
+      name: 'Semester 5',
+      startDate: '2026-09-14',
+      endDate: '2026-09-20',
+      isActive: true,
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+    const semOld: Semester = {
+      id: 'sem-old',
+      name: 'Semester 4',
+      startDate: '2026-01-01',
+      endDate: '2026-06-30',
+      isActive: false,
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+
+    const state = makeState({
+      semesters: [semOld, semCurrent],
+      subjects: [
+        makeSubject('cs501', 'sem-sep', 'Compiler Design'),
+        makeSubject('cs401', 'sem-old', 'Old Semester Subject'),
+      ],
+      slots: [],
+      attendanceRecords: [
+        makeRecord('sep-10', 'sem-sep', 'cs501', 'PRESENT', 'lecture', '2026-09-10'),
+        makeRecord('sep-13', 'sem-sep', 'cs501', 'ABSENT', 'lecture', '2026-09-13'),
+        makeRecord('sep-14', 'sem-sep', 'cs501', 'PRESENT', 'lecture', '2026-09-14'),
+        makeRecord('sep-15', 'sem-sep', 'cs501', 'ABSENT', 'lab', '2026-09-15'),
+        makeRecord('sep-16', 'sem-sep', 'cs501', 'PRESENT', 'lecture', '2026-09-16'),
+        makeRecord('sep-20-end', 'sem-sep', 'cs501', 'PRESENT', 'lab', '2026-09-20'),
+        makeRecord('sep-21-after-end', 'sem-sep', 'cs501', 'ABSENT', 'lecture', '2026-09-21'),
+        makeRecord('old-sem-rec', 'sem-old', 'cs401', 'ABSENT', 'lecture', '2026-09-15'),
+      ],
+    });
+
+    const report = buildAttendanceReport(
+      state,
+      { ...DEFAULT_REPORT_FILTERS, semesterId: 'sem-sep' },
+      { todayISO: '2026-09-22', generatedAt: new Date(stamp) },
+    );
+
+    // Test A & E: strictly 14 Sep through 20 Sep (excludes 10 Sep, 13 Sep, and 21 Sep; includes 14 & 20)
+    expect(report.sessions.map((s) => s.date)).toEqual([
+      '2026-09-14',
+      '2026-09-15',
+      '2026-09-16',
+      '2026-09-20',
+    ]);
+    // Test D: Old semester subject/records do not appear
+    expect(report.attendance.subjects.map((s) => s.subjectId)).toEqual(['cs501']);
+
+    // Test C: Theory (14 & 16 Present = 2/2 = 100%) and Practical (15 Absent, 20 Present = 1/2 = 50%); Overall 3/4 = 75%
+    expect(report.attendance.theory.presentCount).toBe(2);
+    expect(report.attendance.theory.totalEligibleSessions).toBe(2);
+    expect(report.attendance.theory.percentage).toBe(100);
+    expect(report.attendance.practical.presentCount).toBe(1);
+    expect(report.attendance.practical.absentCount).toBe(1);
+    expect(report.attendance.practical.totalEligibleSessions).toBe(2);
+    expect(report.attendance.practical.percentage).toBe(50);
+    expect(report.attendance.overall.percentage).toBe(75);
+
+    const html = buildAttendanceReportHtml(report);
+    expect(html).not.toContain('10 Sept 2026');
+    expect(html).not.toContain('13 Sept 2026');
+    expect(html).not.toContain('21 Sept 2026');
+    expect(html).not.toContain('Old Semester Subject');
+    expect(html).toContain('14 Sept 2026');
+    expect(html).toContain('20 Sept 2026');
+    expect(html).toContain('75.00%');
   });
 });

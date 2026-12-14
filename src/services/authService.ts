@@ -45,7 +45,7 @@ export function subscribeToAuthState(
 export async function signInWithEmail(email: string, password: string): Promise<AuthUserSummary> {
   const auth = getFirebaseAuth();
   if (!auth) {
-    throw new Error('Firebase Authentication is not configured in this build.');
+    throw new Error('Cloud sign-in is not configured in this build.');
   }
   const validationError = validateAuthCredentials(email, password);
   if (validationError) {
@@ -62,7 +62,7 @@ export async function signInWithEmail(email: string, password: string): Promise<
 export async function signUpWithEmail(email: string, password: string): Promise<AuthUserSummary> {
   const auth = getFirebaseAuth();
   if (!auth) {
-    throw new Error('Firebase Authentication is not configured in this build.');
+    throw new Error('Cloud sign-in is not configured in this build.');
   }
   const validationError = validateAuthCredentials(email, password);
   if (validationError) {
@@ -79,7 +79,7 @@ export async function signUpWithEmail(email: string, password: string): Promise<
 export async function sendPasswordReset(email: string): Promise<void> {
   const auth = getFirebaseAuth();
   if (!auth) {
-    throw new Error('Firebase Authentication is not configured in this build.');
+    throw new Error('Cloud sign-in is not configured in this build.');
   }
   const validationError = validateAuthCredentials(email, '', { requirePassword: false });
   if (validationError) {

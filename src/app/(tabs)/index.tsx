@@ -140,7 +140,7 @@ export default function DashboardScreen() {
         <Pressable onPress={() => void syncNow()}>
           <Card style={{ gap: 5, borderColor: p.warning }}>
             <Text style={{ color: p.text, fontSize: 13, fontWeight: "800" }}>
-              Cloud sync is pending
+              Sync failed
             </Text>
             <Text style={{ color: p.textSecondary, fontSize: 12, lineHeight: 18 }}>
               Showing this account’s saved data. Tap to retry synchronization.
@@ -177,7 +177,7 @@ export default function DashboardScreen() {
             }}
           >
             <Text style={{ color: p.danger, fontSize: 13, fontWeight: "800" }}>
-              Cloud Session Expired — Tap to Sign In Again
+              Login required — Tap to Sign In Again
             </Text>
             <Text style={{ color: p.textSecondary, fontSize: 12 }}>
               Open Cloud Sync &amp; Account to sign back in without losing local

@@ -50,10 +50,10 @@ export function formatFirebaseAuthError(error: unknown): string {
       return 'Password should be at least 6 characters.';
     case 'auth/operation-not-allowed':
     case 'auth/configuration-not-found':
-      return 'Email/Password sign-in is not enabled in Firebase Authentication for attendanceos-bd3a1. Enable it in Firebase Console → Authentication → Sign-in method.';
+      return 'Email/Password sign-in is currently unavailable for Cloud Sync. Check cloud authentication settings.';
     case 'auth/invalid-api-key':
     case 'auth/app-not-authorized':
-      return 'Firebase configuration is not authorized for this app. Check your Firebase project settings.';
+      return 'Cloud authentication is not authorized for this build. Check your app configuration.';
     case 'auth/network-request-failed':
       return 'Network unavailable. Check your internet connection or continue offline.';
     case 'auth/too-many-requests':

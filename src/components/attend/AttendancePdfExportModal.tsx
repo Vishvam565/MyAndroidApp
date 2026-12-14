@@ -20,9 +20,10 @@ import {
   type AttendanceReportData,
 } from '@/services/attendanceReportPdf';
 import {
+  buildReportSnapshotKey,
   buildSemesterReportFilename,
-  generateShareablePdfFile,
   previewPdfDocument,
+  resolveSharedReportPdf,
   savePdfDocumentToDevice,
   sharePdfDocument,
   type GeneratedPdfResult,
@@ -33,13 +34,20 @@ import { getTodayISODate } from '@/utils/date';
 export function useAttendancePdfExport(params: {
   state: AppPersistedState;
   activeSemester: Semester | null;
+  startDate?: string;
+  endDate?: string;
 }) {
-  const { state, activeSemester } = params;
+  const { state, activeSemester, startDate = '', endDate = '' } = params;
   const todayISO = getTodayISODate();
   const [isGenerating, setIsGenerating] = useState(false);
   const [isSharing, setIsSharing] = useState(false);
   const generatingRef = useRef(false);
   const sharingRef = useRef(false);
+  const latestGeneratedPdfRef = useRef<GeneratedPdfResult | null>(null);
+  const inFlightPdfBuildRef = useRef<{
+    snapshotKey: string;
+    promise: Promise<GeneratedPdfResult>;
+  } | null>(null);
   const [generatedPdf, setGeneratedPdf] = useState<GeneratedPdfResult | null>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -51,10 +59,12 @@ export function useAttendancePdfExport(params: {
         {
           ...DEFAULT_REPORT_FILTERS,
           semesterId: activeSemester?.id ?? 'ALL',
+          startDate,
+          endDate,
         },
         { todayISO },
       ),
-    [activeSemester?.id, state, todayISO],
+    [activeSemester?.id, endDate, startDate, state, todayISO],
   );
 
   const selectedSemesterLabel =
@@ -65,7 +75,65 @@ export function useAttendancePdfExport(params: {
     activeSemester?.name ?? (report.semesterLabels[0] || 'Semester'),
   );
 
-  const generatePdf = async (): Promise<GeneratedPdfResult | null> => {
+  const reportSnapshotKey = useMemo(
+    () =>
+      buildReportSnapshotKey({
+        report,
+        selectedSemesterLabel,
+        activeSemester,
+        profile: state.profile,
+        startDate,
+        endDate,
+      }),
+    [activeSemester, endDate, report, selectedSemesterLabel, startDate, state.profile],
+  );
+
+  const activeGeneratedPdf =
+    generatedPdf && generatedPdf.snapshotKey === reportSnapshotKey
+      ? generatedPdf
+      : null;
+
+  const ensureCurrentPdf = async (forceFresh = false): Promise<GeneratedPdfResult> => {
+    const freshTodayISO = getTodayISODate();
+    if (
+      !forceFresh &&
+      inFlightPdfBuildRef.current &&
+      inFlightPdfBuildRef.current.snapshotKey === reportSnapshotKey
+    ) {
+      return inFlightPdfBuildRef.current.promise;
+    }
+
+    const cachedCandidate =
+      latestGeneratedPdfRef.current?.snapshotKey === reportSnapshotKey
+        ? latestGeneratedPdfRef.current
+        : activeGeneratedPdf;
+
+    const buildPromise = resolveSharedReportPdf({
+      state,
+      activeSemester,
+      todayISO: freshTodayISO,
+      startDate,
+      endDate,
+      cachedPdf: cachedCandidate,
+      forceFresh,
+    }).then((resolved) => {
+      latestGeneratedPdfRef.current = resolved.pdf;
+      setGeneratedPdf(resolved.pdf);
+      return resolved.pdf;
+    });
+
+    const entry = { snapshotKey: reportSnapshotKey, promise: buildPromise };
+    inFlightPdfBuildRef.current = entry;
+    try {
+      return await buildPromise;
+    } finally {
+      if (inFlightPdfBuildRef.current === entry) {
+        inFlightPdfBuildRef.current = null;
+      }
+    }
+  };
+
+  const generatePdf = async (forceFresh = true): Promise<GeneratedPdfResult | null> => {
     if (generatingRef.current) return null;
     if (!state.profile) {
       setMessage('Add a student profile before generating an attendance report.');
@@ -76,37 +144,30 @@ export function useAttendancePdfExport(params: {
     setIsGenerating(true);
     setMessage(null);
     try {
-      const freshReport = buildAttendanceReport(
-        state,
-        {
-          ...DEFAULT_REPORT_FILTERS,
-          semesterId: activeSemester?.id ?? 'ALL',
-        },
-        { todayISO },
-      );
-      const html = buildAttendanceReportHtml(freshReport);
-      let exported: { uri: string; filename: string; base64?: string } | null = null;
+      let nextPdf: GeneratedPdfResult;
       try {
-        exported = await generateShareablePdfFile(html, filename);
+        nextPdf = await ensureCurrentPdf(forceFresh);
       } catch (fileError) {
         if (Platform.OS === 'web') throw fileError;
+        const html = buildAttendanceReportHtml(report);
         await Print.printAsync({ html });
-        const printOnlyResult: GeneratedPdfResult = { uri: '', filename, html, printOnly: true };
+        const printOnlyResult: GeneratedPdfResult = {
+          uri: '',
+          filename,
+          html,
+          printOnly: true,
+          snapshotKey: reportSnapshotKey,
+        };
+        latestGeneratedPdfRef.current = printOnlyResult;
         setGeneratedPdf(printOnlyResult);
         setIsPreviewOpen(true);
         setMessage('Native print preview opened. Tap Share PDF to retry file export.');
         return printOnlyResult;
       }
 
-      const nextPdf: GeneratedPdfResult = {
-        uri: exported.uri,
-        filename: exported.filename,
-        html,
-        base64: exported.base64,
-      };
       setGeneratedPdf(nextPdf);
       setIsPreviewOpen(true);
-      setMessage(`PDF ready: ${exported.filename}`);
+      setMessage(`PDF ready: ${nextPdf.filename}`);
       return nextPdf;
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : 'Could not generate the PDF.';
@@ -120,9 +181,10 @@ export function useAttendancePdfExport(params: {
   };
 
   const previewPdf = async () => {
-    if (!generatedPdf) return;
+    if (!state.profile) return;
     try {
-      const msg = await previewPdfDocument(generatedPdf);
+      const pdfToPreview = await ensureCurrentPdf(false);
+      const msg = await previewPdfDocument(pdfToPreview);
       setMessage(msg);
     } catch (error) {
       Alert.alert(
@@ -143,26 +205,7 @@ export function useAttendancePdfExport(params: {
     setIsSharing(true);
     setMessage(null);
     try {
-      let pdfToShare = forceFresh ? null : generatedPdf;
-      if (!pdfToShare) {
-        const freshReport = buildAttendanceReport(
-          state,
-          {
-            ...DEFAULT_REPORT_FILTERS,
-            semesterId: activeSemester?.id ?? 'ALL',
-          },
-          { todayISO },
-        );
-        const html = buildAttendanceReportHtml(freshReport);
-        const exported = await generateShareablePdfFile(html, filename);
-        pdfToShare = {
-          uri: exported.uri,
-          filename: exported.filename,
-          html,
-          base64: exported.base64,
-        };
-        setGeneratedPdf(pdfToShare);
-      }
+      const pdfToShare = await ensureCurrentPdf(forceFresh);
 
       if (Platform.OS === 'android' && isPreviewOpen) {
         setIsPreviewOpen(false);
@@ -177,7 +220,9 @@ export function useAttendancePdfExport(params: {
       });
 
       if (result.sharedUri && result.sharedUri !== pdfToShare.uri) {
-        setGeneratedPdf({ ...pdfToShare, uri: result.sharedUri });
+        const updated = { ...pdfToShare, uri: result.sharedUri };
+        latestGeneratedPdfRef.current = updated;
+        setGeneratedPdf(updated);
       }
       setMessage(result.message);
     } catch (error) {
@@ -191,9 +236,10 @@ export function useAttendancePdfExport(params: {
   };
 
   const savePdf = async () => {
-    if (!generatedPdf) return;
+    if (!state.profile) return;
     try {
-      const result = await savePdfDocumentToDevice(generatedPdf);
+      const pdfToSave = await ensureCurrentPdf(false);
+      const result = await savePdfDocumentToDevice(pdfToSave);
       setMessage(result.message);
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : 'Could not save the PDF.';
@@ -207,7 +253,7 @@ export function useAttendancePdfExport(params: {
     selectedSemesterLabel,
     isGenerating,
     isSharing,
-    generatedPdf,
+    generatedPdf: activeGeneratedPdf,
     isPreviewOpen,
     setIsPreviewOpen,
     message,
@@ -261,14 +307,15 @@ export function AttendancePdfPreviewModal(props: {
             <Text style={styles.previewBrand}>AttendanceOS · ATTENDANCE REPORT</Text>
             <Text style={styles.previewMeta}>
               {props.studentName ? `${props.studentName} · ` : ''}
-              {props.selectedSemesterLabel}
+              {props.selectedSemesterLabel} · Period {props.report.reportPeriodLabel}
             </Text>
             <Text style={styles.previewPercent}>
               {overall.hasEligibleSessions ? `${overall.percentage.toFixed(2)}%` : 'No data'}
             </Text>
             <Text style={styles.previewMeta}>
-              Present {overall.presentCount} · Absent {overall.absentCount} · Cancelled{' '}
-              {overall.cancelledCount} · Not Marked {overall.pendingCount}
+              Conducted {overall.totalEligibleSessions} · Present {overall.presentCount} · Absent{' '}
+              {overall.absentCount} · Cancelled {overall.cancelledCount} · Not Marked{' '}
+              {overall.pendingCount}
             </Text>
             <View style={styles.previewDivider} />
             <Text style={styles.previewTitle}>Subject-wise Attendance</Text>

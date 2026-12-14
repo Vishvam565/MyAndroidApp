@@ -181,6 +181,10 @@ function RootNavigator() {
               name="notifications"
               options={{ title: "Notifications" }}
             />
+            <Stack.Screen
+              name="pdf-report"
+              options={{ title: "Attendance PDF" }}
+            />
           </Stack>
         </View>
         {isHydrated && introVisible ? (

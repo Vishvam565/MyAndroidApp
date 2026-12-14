@@ -19,6 +19,27 @@ export function HeaderActions() {
     <View style={styles.row}>
       <Pressable
         accessibilityRole="button"
+        accessibilityLabel="Open attendance PDF"
+        hitSlop={8}
+        onPress={() => router.push("/pdf-report")}
+        style={({ pressed }) => [
+          styles.iconButton,
+          {
+            backgroundColor: palette.cardMuted,
+            borderColor: palette.border,
+            opacity: pressed ? 0.78 : 1,
+          },
+        ]}
+      >
+        <Ionicons
+          name="document-text-outline"
+          size={19}
+          color={palette.primary}
+        />
+      </Pressable>
+
+      <Pressable
+        accessibilityRole="button"
         accessibilityLabel={
           unreadNotificationCount > 0
             ? `Open notifications, ${unreadNotificationCount} unread`

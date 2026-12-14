@@ -131,11 +131,6 @@ export function CloudAuthForm({
         />
       </View>
 
-      <Text style={[styles.helperText, { color: p.textSecondary }]}>
-        Existing attendance, subjects, and timetable data stored offline on this
-        device will be preserved and synced privately to your account.
-      </Text>
-
       {!isFirebaseAvailable ? (
         <View
           style={[
@@ -145,7 +140,7 @@ export function CloudAuthForm({
         >
           <Ionicons name="alert-circle-outline" size={18} color={p.danger} />
           <Text style={[styles.bannerText, { color: p.danger }]}>
-            Firebase Authentication is not configured in this build.
+            Cloud sign-in is not configured in this build.
           </Text>
         </View>
       ) : null}
@@ -329,7 +324,6 @@ export function CloudAuthForm({
 const styles = StyleSheet.create({
   wrap: { gap: 12 },
   modeRow: { flexDirection: "row", gap: 8 },
-  helperText: { fontSize: 12, lineHeight: 18 },
   fieldGroup: { gap: 6 },
   label: { fontSize: 12, fontWeight: "700" },
   input: {

@@ -245,8 +245,8 @@ function ensureSemester(
     name: profile
       ? `${profile.semester} • ${profile.academicYear}`
       : "Current Semester",
-    startDate: shiftISODate(todayISO, -45),
-    endDate: shiftISODate(todayISO, 105),
+    startDate: todayISO,
+    endDate: shiftISODate(todayISO, 150),
     isActive: true,
     createdAt: now,
     updatedAt: now,
@@ -301,6 +301,8 @@ export function AttendanceProvider({
     null,
   );
   const inFlightInteractiveAuthUidRef = useRef<string | null>(null);
+  const isHydratedRef = useRef<boolean>(false);
+  const hasInitialAuthSettledRef = useRef<boolean>(false);
   const lastResumeSyncAtRef = useRef<number>(0);
   const attWatermarksRef = useRef<Record<string, AttendanceWatermarkEntry>>({});
   const holidaySnapshotsRef = useRef<Record<string, HolidayAttendanceSnapshot>>({});
@@ -407,13 +409,21 @@ export function AttendanceProvider({
   }, [ownerUid, isOnline]);
 
   const refreshSyncCounters = useCallback(
-    async (uid: string, stateSnapshot?: AppPersistedState) => {
+    async (
+      uid: string,
+      stateSnapshot?: AppPersistedState,
+    ): Promise<{
+      pendingCount: number;
+      failedPermanentCount: number;
+      lastOutboxError: string | null;
+    }> => {
       if (uid === LOCAL_OWNER_UID) {
+        pendingCountRef.current = 0;
         setPendingCount(0);
         setFailedPermanentCount(0);
         setConflicts([]);
         setConflictBackups([]);
-        return;
+        return { pendingCount: 0, failedPermanentCount: 0, lastOutboxError: null };
       }
       const [items, unresolved, backups, watermarks, holSnaps] = await Promise.all([
         loadOutboxItems(uid),
@@ -433,6 +443,14 @@ export function AttendanceProvider({
       setFailedPermanentCount(counters.failedPermanentCount);
       setConflicts(unresolved.filter(isTrueDivergentConflict));
       setConflictBackups(backups);
+      const firstErrorItem =
+        items.find((i) => i.status === "failed_permanent" && Boolean(i.lastError)) ??
+        items.find((i) => Boolean(i.lastError));
+      return {
+        pendingCount: counters.pendingCount,
+        failedPermanentCount: counters.failedPermanentCount,
+        lastOutboxError: firstErrorItem?.lastError ?? null,
+      };
     },
     [],
   );
@@ -497,8 +515,14 @@ export function AttendanceProvider({
         if (res.conflictsResolved > 0) {
           setConflictsResolved((prev) => prev + res.conflictsResolved);
         }
-        await refreshSyncCounters(uid, res.mergedState);
-        if (hadPendingOrError) {
+        const postCounters = await refreshSyncCounters(uid, res.mergedState);
+        if (postCounters.failedPermanentCount > 0 && postCounters.lastOutboxError) {
+          lastSyncErrorRef.current = postCounters.lastOutboxError;
+          setLastSyncError(postCounters.lastOutboxError);
+        } else if (postCounters.pendingCount > 0 && postCounters.lastOutboxError) {
+          lastSyncErrorRef.current = postCounters.lastOutboxError;
+          setLastSyncError(postCounters.lastOutboxError);
+        } else if (hadPendingOrError && postCounters.pendingCount === 0) {
           emitNotification({
             id: `sync-ok-${getTodayISODate()}`,
             title: "Cloud Sync Complete",
@@ -622,7 +646,7 @@ export function AttendanceProvider({
           emitNotification({
             id: `net-online-${getTodayISODate()}`,
             title: "Connection Restored",
-            message: "Back online. Checking pending updates with Cloud Firestore.",
+            message: "Back online. Checking pending updates with Cloud Sync.",
             category: "sync",
             actionRoute: "/(tabs)/profile",
             priority: "low",
@@ -648,6 +672,32 @@ export function AttendanceProvider({
 
     const authUnsub = subscribeToAuthState((user) => {
       void (async () => {
+        const nextUid = user?.uid ?? LOCAL_OWNER_UID;
+        const handledInteractively =
+          user !== null &&
+          (inFlightInteractiveAuthUidRef.current === "__pending__" ||
+            inFlightInteractiveAuthUidRef.current === user.uid);
+
+        if (
+          hasInitialAuthSettledRef.current &&
+          ownerUidRef.current === nextUid &&
+          isHydratedRef.current
+        ) {
+          setAuthUser(user);
+          setAuthRequired(false);
+          if (user && isFirebaseConfigured() && !cloudUnsub) {
+            cloudUnsub = subscribeToUserCloudUpdates(user.uid, () => {
+              if (ownerUidRef.current === user.uid && isOnlineRef.current) {
+                void syncForUser(user.uid);
+              }
+            });
+          }
+          if (handledInteractively && user) {
+            inFlightInteractiveAuthUidRef.current = user.uid;
+          }
+          return;
+        }
+
         if (cloudUnsub) {
           cloudUnsub();
           cloudUnsub = null;
@@ -657,17 +707,17 @@ export function AttendanceProvider({
           debounceSyncTimerRef.current = null;
         }
 
-        const nextUid = user?.uid ?? LOCAL_OWNER_UID;
-        const handledInteractively =
-          user !== null && inFlightInteractiveAuthUidRef.current === user.uid;
         // Stop rendering the previous owner's cache while the next owner's
         // cache is being restored. This also keeps the persistence effect from
         // writing the cleared transition state to either account.
         if (!handledInteractively) {
+          isHydratedRef.current = false;
           setIsHydrated(false);
           setIsStartupProfileResolved(!user);
           skipNextSaveRef.current = true;
           setState(DEFAULT_APP_STATE);
+        } else if (user) {
+          inFlightInteractiveAuthUidRef.current = user.uid;
         }
         ownerUidRef.current = nextUid;
         setAuthUser(user);
@@ -682,10 +732,11 @@ export function AttendanceProvider({
         }
 
         if (handledInteractively) {
-          inFlightInteractiveAuthUidRef.current = null;
+          hasInitialAuthSettledRef.current = true;
           return;
         }
 
+        lastSyncErrorRef.current = null;
         setLastSyncError(null);
         setStorageError(null);
         try {
@@ -739,25 +790,34 @@ export function AttendanceProvider({
             prevPersistedStateRef.current = loaded;
             setState(loaded);
           }
+          const willSyncAtStartup = Boolean(
+            user && isFirebaseConfigured() && isOnlineRef.current,
+          );
           setIsStartupProfileResolved(
-            !user || Boolean(loaded.profile?.onboardingCompleted),
+            !willSyncAtStartup || Boolean(loaded.profile?.onboardingCompleted),
           );
           setThemePreferenceState(
             storedTheme ?? loaded.settings.theme ?? "light",
           );
           setLastSyncedAt(lastSync);
           const startupCounters = computeSyncCounters(outbox, loaded);
+          pendingCountRef.current = startupCounters.pendingCount;
           setPendingCount(startupCounters.pendingCount);
           setFailedPermanentCount(startupCounters.failedPermanentCount);
-          const firstPerm = outbox.find((i) => i.status === "failed_permanent");
-          if (firstPerm?.lastError) {
-            setLastSyncError(firstPerm.lastError);
+          const startupOutboxErr =
+            outbox.find((i) => i.status === "failed_permanent" && Boolean(i.lastError)) ??
+            outbox.find((i) => Boolean(i.lastError));
+          if (startupOutboxErr?.lastError) {
+            lastSyncErrorRef.current = startupOutboxErr.lastError;
+            setLastSyncError(startupOutboxErr.lastError);
           }
           setConflicts(unresolved.filter(isTrueDivergentConflict));
           setConflictBackups(backups);
+          hasInitialAuthSettledRef.current = true;
+          isHydratedRef.current = true;
           setIsHydrated(true);
 
-          if (user && isFirebaseConfigured() && isOnlineRef.current) {
+          if (willSyncAtStartup && user) {
             void syncForUser(user.uid, {
               forceFullPull: !loaded.profile?.onboardingCompleted,
             });
@@ -769,6 +829,8 @@ export function AttendanceProvider({
               ? err.message
               : "Local database could not be initialized on this device.",
           );
+          hasInitialAuthSettledRef.current = true;
+          isHydratedRef.current = true;
           setIsHydrated(true);
         }
       })();
@@ -876,10 +938,35 @@ export function AttendanceProvider({
           updatedAt: now,
         };
 
-        const semesters =
+        const baseSemesters =
           prev.semesters.length > 0
             ? prev.semesters
             : [ensureSemester(prev, profile)];
+
+        const trimmedStart = input.semesterStartDate?.trim();
+        const validStartDate =
+          trimmedStart && /^\d{4}-\d{2}-\d{2}$/.test(trimmedStart)
+            ? trimmedStart
+            : undefined;
+
+        const targetSemId =
+          (baseSemesters.find((s) => s.isActive) ?? baseSemesters[0])?.id;
+
+        const semesters = validStartDate
+          ? baseSemesters.map((s) =>
+              s.id === targetSemId
+                ? {
+                    ...s,
+                    startDate: validStartDate,
+                    endDate:
+                      s.endDate < validStartDate
+                        ? shiftISODate(validStartDate, 150)
+                        : s.endDate,
+                    updatedAt: now,
+                  }
+                : s,
+            )
+          : baseSemesters;
 
         return {
           ...prev,
@@ -1328,7 +1415,7 @@ export function AttendanceProvider({
 
       if (!isOnlineRef.current) {
         const offlineMsg =
-          "You are offline. Reconnect to verify and sync your choice to Cloud Firestore. Both versions remain safely preserved.";
+          "You are offline. Reconnect to verify and sync your choice to the cloud. Both versions remain safely preserved.";
         setLastSyncError(offlineMsg);
         return { ok: false, error: offlineMsg };
       }
@@ -1398,7 +1485,7 @@ export function AttendanceProvider({
         const message =
           err instanceof Error
             ? err.message
-            : "Could not verify conflict resolution with Firestore. Both versions have been retained.";
+            : "Could not verify conflict resolution with Cloud Sync. Both versions have been retained.";
         setLastSyncError(message);
         return { ok: false, error: message };
       } finally {
@@ -1597,27 +1684,40 @@ export function AttendanceProvider({
     ): Promise<{ hasCompletedProfile: boolean; syncError: string | null }> => {
       inFlightInteractiveAuthUidRef.current = user.uid;
       ownerUidRef.current = user.uid;
+      isHydratedRef.current = false;
       setIsHydrated(false);
       setIsStartupProfileResolved(false);
       skipNextSaveRef.current = true;
       setState(DEFAULT_APP_STATE);
       setAuthUser(user);
       setAuthRequired(false);
+      lastSyncErrorRef.current = null;
+      setLastSyncError(null);
 
       await claimLocalDataForUser(user.uid);
-      let current = await loadLocalState(user.uid);
-      const [loadedNotifs, loadedNotifPrefs] = await Promise.all([
-        loadUserNotifications(user.uid),
-        loadNotificationPreferences(user.uid),
-      ]);
+      let [current, loadedNotifs, loadedNotifPrefs, watermarks, holSnaps, cachedLastSync] =
+        await Promise.all([
+          loadLocalState(user.uid),
+          loadUserNotifications(user.uid),
+          loadNotificationPreferences(user.uid),
+          loadAttendanceWatermarks(user.uid),
+          loadHolidaySnapshots(user.uid),
+          getLastSyncTimestamp(user.uid),
+        ]);
+      attWatermarksRef.current = watermarks;
+      holidaySnapshotsRef.current = holSnaps;
       notificationsRef.current = loadedNotifs;
       notificationPrefsRef.current = loadedNotifPrefs;
       setNotifications(loadedNotifs);
       setNotificationPreferences(loadedNotifPrefs);
+      setLastSyncedAt(cachedLastSync);
+
       let syncError: string | null = null;
-      let profileResolved = Boolean(current.profile?.onboardingCompleted);
+      let profileResolved =
+        Boolean(current.profile?.onboardingCompleted) || !isOnlineRef.current;
 
       if (isOnlineRef.current && isFirebaseConfigured()) {
+        setIsSyncing(true);
         try {
           const res = await syncWithFirestore(user.uid, {
             forceFullPull: true,
@@ -1629,6 +1729,7 @@ export function AttendanceProvider({
           if (res.conflictsResolved > 0) {
             setConflictsResolved((prev) => prev + res.conflictsResolved);
           }
+          lastSyncErrorRef.current = null;
           setLastSyncError(null);
         } catch (err) {
           if (err instanceof SyncAuthRequiredError) {
@@ -1638,7 +1739,10 @@ export function AttendanceProvider({
             err instanceof Error
               ? err.message
               : "Cloud sync will retry automatically.";
+          lastSyncErrorRef.current = syncError;
           setLastSyncError(syncError);
+        } finally {
+          setIsSyncing(false);
         }
       }
 
@@ -1646,8 +1750,14 @@ export function AttendanceProvider({
       prevPersistedStateRef.current = current;
       setState(current);
       setIsStartupProfileResolved(profileResolved || allowProfileSetup);
+      hasInitialAuthSettledRef.current = true;
+      isHydratedRef.current = true;
       setIsHydrated(true);
-      await refreshSyncCounters(user.uid);
+      const postAuthCounters = await refreshSyncCounters(user.uid, current);
+      if (!syncError && postAuthCounters.lastOutboxError && postAuthCounters.pendingCount > 0) {
+        lastSyncErrorRef.current = postAuthCounters.lastOutboxError;
+        setLastSyncError(postAuthCounters.lastOutboxError);
+      }
       emitNotification({
         id: `sec-auth-${user.uid}-${getTodayISODate()}`,
         title: allowProfileSetup ? "Account Created" : "Signed In to Cloud Sync",
@@ -1667,16 +1777,26 @@ export function AttendanceProvider({
 
   const signInCloud = useCallback(
     async (email: string, password: string) => {
-      const user = await signInWithEmail(email, password);
-      return completeAuthTransition(user);
+      inFlightInteractiveAuthUidRef.current = "__pending__";
+      try {
+        const user = await signInWithEmail(email, password);
+        return await completeAuthTransition(user);
+      } finally {
+        inFlightInteractiveAuthUidRef.current = null;
+      }
     },
     [completeAuthTransition],
   );
 
   const signUpCloud = useCallback(
     async (email: string, password: string) => {
-      const user = await signUpWithEmail(email, password);
-      return completeAuthTransition(user, true);
+      inFlightInteractiveAuthUidRef.current = "__pending__";
+      try {
+        const user = await signUpWithEmail(email, password);
+        return await completeAuthTransition(user, true);
+      } finally {
+        inFlightInteractiveAuthUidRef.current = null;
+      }
     },
     [completeAuthTransition],
   );
@@ -1697,6 +1817,7 @@ export function AttendanceProvider({
   const retryHydration = useCallback(async () => {
     const activeUid = ownerUidRef.current;
     setStorageError(null);
+    isHydratedRef.current = false;
     setIsHydrated(false);
     try {
       if (activeUid !== LOCAL_OWNER_UID) {
@@ -1726,20 +1847,29 @@ export function AttendanceProvider({
       setState(loaded);
       setThemePreferenceState(storedTheme ?? loaded.settings.theme ?? "light");
       setLastSyncedAt(lastSync);
+      const willSyncOnRetry = Boolean(
+        activeUid !== LOCAL_OWNER_UID && isOnlineRef.current && isFirebaseConfigured(),
+      );
       setIsStartupProfileResolved(
-        activeUid === LOCAL_OWNER_UID || Boolean(loaded.profile?.onboardingCompleted),
+        !willSyncOnRetry || Boolean(loaded.profile?.onboardingCompleted),
       );
       const ownerCounters = computeSyncCounters(outbox, loaded);
+      pendingCountRef.current = ownerCounters.pendingCount;
       setPendingCount(ownerCounters.pendingCount);
       setFailedPermanentCount(ownerCounters.failedPermanentCount);
-      const firstOwnerPerm = outbox.find((i) => i.status === "failed_permanent");
-      if (firstOwnerPerm?.lastError) {
-        setLastSyncError(firstOwnerPerm.lastError);
+      const firstOwnerErr =
+        outbox.find((i) => i.status === "failed_permanent" && Boolean(i.lastError)) ??
+        outbox.find((i) => Boolean(i.lastError));
+      if (firstOwnerErr?.lastError) {
+        lastSyncErrorRef.current = firstOwnerErr.lastError;
+        setLastSyncError(firstOwnerErr.lastError);
       }
       setConflicts(unresolved.filter(isTrueDivergentConflict));
       setConflictBackups(backups);
+      hasInitialAuthSettledRef.current = true;
+      isHydratedRef.current = true;
       setIsHydrated(true);
-      if (activeUid !== LOCAL_OWNER_UID && isOnlineRef.current) {
+      if (willSyncOnRetry) {
         void syncForUser(activeUid, { forceFullPull: true });
       }
     } catch (err) {
@@ -1748,6 +1878,8 @@ export function AttendanceProvider({
           ? err.message
           : "Local database could not be initialized on this device.",
       );
+      hasInitialAuthSettledRef.current = true;
+      isHydratedRef.current = true;
       setIsHydrated(true);
     }
   }, [syncForUser]);
@@ -1885,7 +2017,9 @@ export function AttendanceProvider({
             ? "offline"
             : lastSyncError || failedPermanentCount > 0
               ? "error"
-              : "synced";
+              : pendingCount > 0
+                ? "syncing"
+                : "synced";
 
     return {
       status,

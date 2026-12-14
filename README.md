@@ -374,7 +374,7 @@ Verify Expo Metro bundles compile cleanly for Android and Web:
 npx expo export --platform android --platform web --clear
 ```
 
-To build a standalone APK/AAB for Android distribution, configure EAS CLI (`npx eas-cli build -p android`) or generate native folders (`npx expo prebuild --platform android`).
+To build a standalone APK/AAB for Android distribution or publish over-the-air updates via EAS, follow the complete guide in [RELEASE.md](./RELEASE.md) (`eas build -p android --profile production-apk` for GitHub Releases, or `eas update --channel production` for compatible JS/asset updates).
 
 ---
 

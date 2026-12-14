@@ -4,12 +4,143 @@ import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
 
+import {
+  buildAttendanceReport,
+  buildAttendanceReportHtml,
+  DEFAULT_REPORT_FILTERS,
+  type AttendanceReportData,
+} from '@/services/attendanceReportPdf';
+import type { AppPersistedState, Semester } from '@/types/domain';
+import { getTodayISODate } from '@/utils/date';
+
 export interface GeneratedPdfResult {
   uri: string;
   filename: string;
   html: string;
   base64?: string;
   printOnly?: boolean;
+  snapshotKey?: string;
+}
+
+export function buildReportSnapshotKey(params: {
+  report: AttendanceReportData;
+  selectedSemesterLabel: string;
+  activeSemester: Semester | null;
+  profile: AppPersistedState['profile'];
+  startDate?: string;
+  endDate?: string;
+}): string {
+  const { report, selectedSemesterLabel, activeSemester, profile } = params;
+  return [
+    activeSemester?.id ?? 'ALL',
+    activeSemester?.startDate ?? '',
+    activeSemester?.endDate ?? '',
+    params.startDate ?? '',
+    params.endDate ?? '',
+    selectedSemesterLabel,
+    report.reportPeriodLabel,
+    report.totalScheduledClasses,
+    report.attendance.overall.presentCount,
+    report.attendance.overall.absentCount,
+    report.attendance.overall.cancelledCount,
+    report.attendance.overall.pendingCount,
+    report.attendance.subjects
+      .map(
+        (s) =>
+          `${s.subjectId}:${s.subjectCode}:${s.subjectName}:${s.targetPercentage}:${s.overall.presentCount}:${s.overall.absentCount}:${s.overall.cancelledCount}:${s.overall.pendingCount}`,
+      )
+      .join(','),
+    report.sessions.map((s) => `${s.date}:${s.id ?? s.subjectId}:${s.status}`).join(','),
+    report.holidays.map((h) => `${h.id}:${h.date}`).join(','),
+    report.cancelledEntries.map((c) => `${c.date}:${c.subjectCode}:${c.source}`).join(','),
+    profile?.studentName ?? '',
+    profile?.department ?? '',
+    profile?.division ?? '',
+    profile?.batch ?? '',
+    profile?.academicYear ?? '',
+  ].join('|');
+}
+
+/**
+ * Single source of truth for resolving/reusing a finalized semester PDF across
+ * Preview, Share, Save, and Download so every action outputs the identical document.
+ */
+export async function resolveSharedReportPdf(params: {
+  state: AppPersistedState;
+  activeSemester: Semester | null;
+  todayISO?: string;
+  startDate?: string;
+  endDate?: string;
+  cachedPdf?: GeneratedPdfResult | null;
+  forceFresh?: boolean;
+}): Promise<{ pdf: GeneratedPdfResult; report: AttendanceReportData; snapshotKey: string }> {
+  const todayISO = params.todayISO ?? getTodayISODate();
+  const startDate = params.startDate ?? '';
+  const endDate = params.endDate ?? '';
+  const report = buildAttendanceReport(
+    params.state,
+    {
+      ...DEFAULT_REPORT_FILTERS,
+      semesterId: params.activeSemester?.id ?? 'ALL',
+      startDate,
+      endDate,
+    },
+    { todayISO },
+  );
+  const selectedSemesterLabel =
+    params.activeSemester?.name ??
+    (params.state.semesters
+      .filter((s) => !s.deletedAt)
+      .map((s) => s.name)
+      .join(', ') ||
+      'All Semesters');
+  const snapshotKey = buildReportSnapshotKey({
+    report,
+    selectedSemesterLabel,
+    activeSemester: params.activeSemester,
+    profile: params.state.profile,
+    startDate,
+    endDate,
+  });
+
+  const cached = params.cachedPdf;
+  if (
+    !params.forceFresh &&
+    cached &&
+    !cached.printOnly &&
+    cached.snapshotKey === snapshotKey
+  ) {
+    if (Platform.OS === 'web') {
+      return { pdf: cached, report, snapshotKey };
+    }
+    if (cached.uri) {
+      try {
+        const info = await LegacyFileSystem.getInfoAsync(cached.uri);
+        if (info.exists && (info.size ?? 0) > 0) {
+          return { pdf: cached, report, snapshotKey };
+        }
+      } catch {
+        // Fall through to regenerate fresh file if cached URI disappeared.
+      }
+    }
+  }
+
+  const filename = buildSemesterReportFilename(
+    params.activeSemester?.name ?? (report.semesterLabels[0] || 'Semester'),
+  );
+  const html = buildAttendanceReportHtml(report);
+  const exported = await generateShareablePdfFile(html, filename);
+  return {
+    pdf: {
+      uri: exported.uri,
+      filename: exported.filename,
+      html,
+      base64: exported.base64,
+      snapshotKey,
+    },
+    report,
+    snapshotKey,
+  };
 }
 
 function ensurePdfFilename(filename: string): string {
@@ -36,12 +167,13 @@ export async function cleanupTemporaryPdfFiles(keepUri?: string): Promise<void> 
   try {
     const entries = await LegacyFileSystem.readDirectoryAsync(LegacyFileSystem.cacheDirectory);
     for (const name of entries) {
+      const fullUri = `${LegacyFileSystem.cacheDirectory}${name}`;
+      if (keepUri && (fullUri === keepUri || keepUri.startsWith(`${fullUri}/`))) continue;
       if (
-        (name.startsWith('AttendanceOS_') || name.startsWith('attendanceos-')) &&
-        name.toLowerCase().endsWith('.pdf')
+        ((name.startsWith('AttendanceOS_') || name.startsWith('attendanceos-')) &&
+          name.toLowerCase().endsWith('.pdf')) ||
+        name.startsWith('attendanceos-pdf-')
       ) {
-        const fullUri = `${LegacyFileSystem.cacheDirectory}${name}`;
-        if (keepUri && fullUri === keepUri) continue;
         await LegacyFileSystem.deleteAsync(fullUri, { idempotent: true });
       }
     }
@@ -90,7 +222,20 @@ export async function generateShareablePdfFile(
   let targetUri = printed.uri;
   const targetDir = LegacyFileSystem.cacheDirectory ?? LegacyFileSystem.documentDirectory;
   if (targetDir) {
-    const namedUri = `${targetDir}${finalName}`;
+    let destDir = targetDir;
+    const canMakeDir =
+      Object.prototype.hasOwnProperty.call(LegacyFileSystem, 'makeDirectoryAsync') &&
+      typeof LegacyFileSystem.makeDirectoryAsync === 'function';
+    if (canMakeDir) {
+      const exportDir = `${targetDir}attendanceos-pdf-${Date.now().toString(36)}/`;
+      try {
+        await LegacyFileSystem.makeDirectoryAsync(exportDir, { intermediates: true });
+        destDir = exportDir;
+      } catch {
+        destDir = targetDir;
+      }
+    }
+    const namedUri = `${destDir}${finalName}`;
     await cleanupTemporaryPdfFiles(namedUri);
     try {
       const existingNamed = await LegacyFileSystem.getInfoAsync(namedUri);
@@ -188,7 +333,17 @@ export async function previewPdfDocument(generatedPdf: GeneratedPdfResult): Prom
     return 'The browser print preview is open. Choose “Save as PDF” to download.';
   }
 
-  let uriToPreview = generatedPdf.uri;
+  let uriToPreview = generatedPdf.uri?.trim() || '';
+  if (uriToPreview) {
+    try {
+      const info = await LegacyFileSystem.getInfoAsync(uriToPreview);
+      if (!info.exists || (info.size ?? 0) === 0) {
+        uriToPreview = '';
+      }
+    } catch {
+      uriToPreview = '';
+    }
+  }
   if (!uriToPreview) {
     const recreated = await generateShareablePdfFile(generatedPdf.html, generatedPdf.filename);
     uriToPreview = recreated.uri;

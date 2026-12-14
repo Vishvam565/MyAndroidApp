@@ -63,7 +63,9 @@ import type {
 
 const BATCH_LIMIT = 400;
 const LOCAL_ECHO_SUPPRESSION_MS = 5000;
+const DELTA_SYNC_LOOKBACK_MS = 5 * 60 * 1000;
 let activeSyncPromise: Promise<SyncRunResult> | null = null;
+let activeSyncUserId: string | null = null;
 let lastLocalCloudWriteAtMs = 0;
 let activeCloudWritesCount = 0;
 
@@ -83,13 +85,18 @@ export interface SyncRunResult {
 }
 
 /**
- * Recursively strips `undefined` properties because Cloud Firestore rejects undefined values.
+ * Recursively strips `undefined` properties because Cloud Firestore rejects undefined values,
+ * while leaving non-plain instances (such as FieldValue sentinels or Timestamps) intact.
  */
 export function stripUndefinedFields<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((item) => stripUndefinedFields(item)) as unknown as T;
   }
   if (value !== null && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return value;
+    }
     const out: Record<string, unknown> = {};
     for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
       if (v !== undefined) {
@@ -117,7 +124,67 @@ function resolveDocRef(
 }
 
 const STRICT_APP_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const STRICT_ISO_DATE_RE =
+  /^\d{4}-(?:(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12]\d|3[01])|(?:04|06|09|11)-(?:0[1-9]|[12]\d|30)|02-(?:0[1-9]|1\d|2[0-9]))$/;
 const TIME_24_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function clampString(value: unknown, maxLen: number, fallback = ''): string {
+  if (typeof value !== 'string') return fallback.slice(0, maxLen);
+  const sliced = value.slice(0, maxLen);
+  return sliced.length > 0 ? sliced : fallback.slice(0, maxLen);
+}
+
+function clampOptionalStringField(
+  obj: Record<string, unknown>,
+  field: string,
+  maxLen: number,
+): void {
+  const val = obj[field];
+  if (typeof val === 'string') {
+    obj[field] = val.slice(0, maxLen);
+  } else if (val !== null) {
+    delete obj[field];
+  }
+}
+
+function sanitizeIsoDate(value: unknown, fallbackDate = '2026-01-01'): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim().slice(0, 10);
+    if (STRICT_ISO_DATE_RE.test(trimmed)) return trimmed;
+    const ms = Date.parse(value);
+    if (!Number.isNaN(ms)) {
+      const candidate = new Date(ms).toISOString().slice(0, 10);
+      if (STRICT_ISO_DATE_RE.test(candidate)) return candidate;
+    }
+  }
+  return fallbackDate;
+}
+
+function clampBoundedNumberField(
+  obj: Record<string, unknown>,
+  field: string,
+  minValue: number,
+  maxValue: number,
+): void {
+  const val = obj[field];
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    obj[field] = Math.min(maxValue, Math.max(minValue, val));
+  } else if (val !== null) {
+    delete obj[field];
+  }
+}
+
+function sanitizeOptionalEnumField(
+  obj: Record<string, unknown>,
+  field: string,
+  allowed: readonly string[],
+): void {
+  const val = obj[field];
+  if (val === undefined || val === null) return;
+  if (typeof val !== 'string' || !allowed.includes(val)) {
+    delete obj[field];
+  }
+}
 
 interface CloudDocMeta {
   revision?: number;
@@ -334,7 +401,7 @@ function filterAllowedFields(
   return filtered;
 }
 
-function normalizeCloudDocPayload(params: {
+export function normalizeCloudDocPayload(params: {
   collection: SyncCollectionName;
   docId: string;
   userId: string;
@@ -367,8 +434,7 @@ function normalizeCloudDocPayload(params: {
   // Ensure monotonic integer revision >= resource.data.revision when updating existing docs.
   const revision = cloudRev > 0 ? Math.max(localRev, cloudRev + 1) : localRev;
 
-  const resolvedDeviceId =
-    typeof sanitized.deviceId === 'string' && sanitized.deviceId ? sanitized.deviceId : deviceId;
+  const resolvedDeviceId = clampString(sanitized.deviceId, 128, clampString(deviceId, 128, 'unknown-device'));
 
   if (col === 'settings') {
     return filterAllowedFields(col, {
@@ -394,27 +460,16 @@ function normalizeCloudDocPayload(params: {
         ? sanitized.defaultTargetPercentage
         : 75;
     return filterAllowedFields(col, {
-      id: typeof sanitized.id === 'string' && sanitized.id ? sanitized.id : userId,
+      id: clampString(sanitized.id, 128, clampString(userId, 128, 'profile')),
       ...(typeof sanitized.studentName === 'string'
-        ? { studentName: sanitized.studentName }
+        ? { studentName: clampString(sanitized.studentName, 120) }
         : {}),
-      collegeName:
-        typeof sanitized.collegeName === 'string' && sanitized.collegeName
-          ? sanitized.collegeName
-          : 'College',
-      department:
-        typeof sanitized.department === 'string' && sanitized.department
-          ? sanitized.department
-          : 'Department',
-      semester:
-        typeof sanitized.semester === 'string' && sanitized.semester ? sanitized.semester : '1',
-      division:
-        typeof sanitized.division === 'string' && sanitized.division ? sanitized.division : 'A',
-      batch: typeof sanitized.batch === 'string' && sanitized.batch ? sanitized.batch : 'A1',
-      academicYear:
-        typeof sanitized.academicYear === 'string' && sanitized.academicYear
-          ? sanitized.academicYear
-          : String(new Date().getFullYear()),
+      collegeName: clampString(sanitized.collegeName, 180, 'College'),
+      department: clampString(sanitized.department, 120, 'Department'),
+      semester: clampString(sanitized.semester, 64, '1'),
+      division: clampString(sanitized.division, 32, 'A'),
+      batch: clampString(sanitized.batch, 32, 'A1'),
+      academicYear: clampString(sanitized.academicYear, 32, String(new Date().getFullYear())),
       defaultTargetPercentage: Math.min(100, Math.max(0, targetPctRaw)),
       onboardingCompleted: Boolean(sanitized.onboardingCompleted),
       createdAt,
@@ -430,8 +485,24 @@ function normalizeCloudDocPayload(params: {
     isDelete || typeof sanitized.deletedAt === 'string'
       ? toStrictIsoTimestamp(sanitized.deletedAt, updatedAt)
       : undefined;
+  const isDeletedDoc = Boolean(deletedIso);
 
-  if (col === 'timetableSlots') {
+  if (col === 'semesters') {
+    sanitized.name = clampString(sanitized.name, 120, isDeletedDoc ? '' : 'Semester');
+    sanitized.startDate = sanitizeIsoDate(sanitized.startDate, updatedAt.slice(0, 10));
+    sanitized.endDate = sanitizeIsoDate(sanitized.endDate, updatedAt.slice(0, 10));
+    sanitized.isActive = Boolean(sanitized.isActive);
+  } else if (col === 'subjects') {
+    sanitized.semesterId = clampString(sanitized.semesterId, 128, isDeletedDoc ? '' : 'sem-default');
+    sanitized.code = clampString(sanitized.code, 48, '');
+    sanitized.name = clampString(sanitized.name, 180, isDeletedDoc ? '' : 'Subject');
+    sanitized.color = clampString(sanitized.color, 32, '#285900');
+    clampBoundedNumberField(sanitized, 'credits', 0, 50);
+    clampBoundedNumberField(sanitized, 'targetPercentage', 0, 100);
+    clampOptionalStringField(sanitized, 'instructor', 120);
+  } else if (col === 'timetableSlots') {
+    sanitized.semesterId = clampString(sanitized.semesterId, 128, isDeletedDoc ? '' : 'sem-default');
+    sanitized.subjectId = clampString(sanitized.subjectId, 128, isDeletedDoc ? '' : 'sub-default');
     const dow =
       typeof sanitized.dayOfWeek === 'number' && Number.isFinite(sanitized.dayOfWeek)
         ? Math.min(6, Math.max(0, Math.trunc(sanitized.dayOfWeek)))
@@ -439,12 +510,69 @@ function normalizeCloudDocPayload(params: {
     sanitized.dayOfWeek = dow;
     sanitizeTimeField(sanitized, 'startTime', '09:00');
     sanitizeTimeField(sanitized, 'endTime', '10:00');
+    clampOptionalStringField(sanitized, 'room', 80);
+    clampOptionalStringField(sanitized, 'faculty', 120);
+    clampOptionalStringField(sanitized, 'division', 32);
+    clampOptionalStringField(sanitized, 'batch', 32);
+    sanitizeOptionalEnumField(sanitized, 'slotType', ['lecture', 'lab', 'tutorial']);
+    if (sanitized.isVerified !== undefined && sanitized.isVerified !== null) {
+      sanitized.isVerified = Boolean(sanitized.isVerified);
+    }
+  } else if (col === 'holidays') {
+    sanitized.semesterId = clampString(sanitized.semesterId, 128, isDeletedDoc ? '' : 'sem-default');
+    sanitized.date =
+      isDeletedDoc && sanitized.date === ''
+        ? ''
+        : sanitizeIsoDate(sanitized.date, updatedAt.slice(0, 10));
+    sanitized.title = clampString(sanitized.title, 160, isDeletedDoc ? '' : 'Holiday');
   } else if (col === 'exceptions') {
+    sanitized.semesterId = clampString(sanitized.semesterId, 128, isDeletedDoc ? '' : 'sem-default');
+    sanitized.date =
+      isDeletedDoc && sanitized.date === ''
+        ? ''
+        : sanitizeIsoDate(sanitized.date, updatedAt.slice(0, 10));
+    const excType = sanitized.type;
+    sanitized.type =
+      typeof excType === 'string' && ['cancelled', 'rescheduled', 'extra'].includes(excType)
+        ? excType
+        : 'cancelled';
+    clampOptionalStringField(sanitized, 'slotId', 128);
+    clampOptionalStringField(sanitized, 'subjectId', 128);
     sanitizeTimeField(sanitized, 'newStartTime');
     sanitizeTimeField(sanitized, 'newEndTime');
+    clampOptionalStringField(sanitized, 'newRoom', 80);
+    clampOptionalStringField(sanitized, 'newFaculty', 120);
+    clampOptionalStringField(sanitized, 'division', 32);
+    clampOptionalStringField(sanitized, 'batch', 32);
+    clampOptionalStringField(sanitized, 'reason', 300);
+    sanitizeOptionalEnumField(sanitized, 'slotType', ['lecture', 'lab', 'tutorial']);
   } else if (col === 'attendanceRecords') {
+    const [keyDate = '', ...keySlotParts] = docId.split('__');
+    const keySlotId = keySlotParts.join('__');
+    if (cloudMeta?.date) sanitized.date = cloudMeta.date;
+    if (cloudMeta?.slotId) sanitized.slotId = cloudMeta.slotId;
+    sanitized.date = sanitizeIsoDate(sanitized.date ?? keyDate, sanitizeIsoDate(keyDate, updatedAt.slice(0, 10)));
+    sanitized.slotId = clampString(sanitized.slotId, 128, clampString(keySlotId, 128, 'slot'));
+    sanitized.id = clampString(sanitized.id, 160, clampString(docId, 160, 'att'));
+    if ((!sanitized.semesterId || sanitized.semesterId === '') && cloudMeta?.semesterId) {
+      sanitized.semesterId = cloudMeta.semesterId;
+    }
+    if ((!sanitized.subjectId || sanitized.subjectId === '') && cloudMeta?.subjectId) {
+      sanitized.subjectId = cloudMeta.subjectId;
+    }
+    sanitized.semesterId = clampString(sanitized.semesterId, 128, isDeletedDoc ? '' : 'sem-default');
+    sanitized.subjectId = clampString(sanitized.subjectId, 128, isDeletedDoc ? '' : 'sub-default');
+    const st = sanitized.status;
+    sanitized.status =
+      typeof st === 'string' && ['PRESENT', 'ABSENT', 'CANCELLED', 'NOT_MARKED'].includes(st)
+        ? st
+        : 'NOT_MARKED';
     sanitizeTimeField(sanitized, 'startTime');
     sanitizeTimeField(sanitized, 'endTime');
+    clampOptionalStringField(sanitized, 'subjectCode', 48);
+    clampOptionalStringField(sanitized, 'subjectName', 180);
+    clampOptionalStringField(sanitized, 'notes', 500);
+    sanitizeOptionalEnumField(sanitized, 'slotType', ['lecture', 'lab', 'tutorial']);
     sanitized.markedAt = toStrictIsoTimestamp(sanitized.markedAt, createdAt);
     if (typeof sanitized.serverUpdatedAt === 'string') {
       sanitized.serverUpdatedAt = toStrictIsoTimestamp(sanitized.serverUpdatedAt, updatedAt);
@@ -462,19 +590,11 @@ function normalizeCloudDocPayload(params: {
         : localRev;
     sanitized.baseRevision = baseRev;
     sanitized.syncStatus = 'synced';
-    if (cloudMeta?.date) sanitized.date = cloudMeta.date;
-    if (cloudMeta?.slotId) sanitized.slotId = cloudMeta.slotId;
-    if ((!sanitized.semesterId || sanitized.semesterId === '') && cloudMeta?.semesterId) {
-      sanitized.semesterId = cloudMeta.semesterId;
-    }
-    if ((!sanitized.subjectId || sanitized.subjectId === '') && cloudMeta?.subjectId) {
-      sanitized.subjectId = cloudMeta.subjectId;
-    }
   }
 
   return filterAllowedFields(col, {
     ...sanitized,
-    ...(col !== 'attendanceRecords' ? { id: docId } : {}),
+    ...(col !== 'attendanceRecords' ? { id: clampString(docId, 128, 'doc') } : {}),
     createdAt,
     updatedAt,
     ownerUid: userId,
@@ -630,7 +750,7 @@ async function commitAttendanceWithTransaction(params: {
 function assertAuthenticatedOwner(userId: string): void {
   const auth = getFirebaseAuth();
   if (!auth?.currentUser || auth.currentUser.uid !== userId) {
-    throw new SyncAuthRequiredError('Please sign in again before syncing with Firestore.');
+    throw new SyncAuthRequiredError('Please sign in again before syncing with Cloud Sync.');
   }
 }
 
@@ -641,7 +761,7 @@ export async function flushOutboxToFirestore(
   assertAuthenticatedOwner(userId);
   const db = getFirebaseFirestore();
   if (!db) {
-    throw new Error('Firebase Firestore is not configured.');
+    throw new Error('Cloud sync is not configured.');
   }
 
   const nowISO = new Date().toISOString();
@@ -877,6 +997,13 @@ function mergeDeltaList<T extends { id: string }>(
   return Array.from(map.values());
 }
 
+export function computeDeltaCursorISO(lastSyncedAt: string | null): string | null {
+  if (!lastSyncedAt) return null;
+  const ms = Date.parse(lastSyncedAt);
+  if (Number.isNaN(ms)) return null;
+  return new Date(Math.max(0, ms - DELTA_SYNC_LOOKBACK_MS)).toISOString();
+}
+
 async function fetchRemoteSnapshot(
   db: Firestore,
   userId: string,
@@ -884,17 +1011,18 @@ async function fetchRemoteSnapshot(
   lastSyncedAt: string | null,
 ): Promise<{ snapshot: RemoteCloudSnapshot; cloudMetaMap: Map<string, CloudDocMeta> }> {
   const cloudMetaMap = new Map<string, CloudDocMeta>();
+  const deltaCursorISO = computeDeltaCursorISO(lastSyncedAt);
 
   const fetchCollection = async <T>(
     name: SyncCollectionName,
     keepRevisionMeta = false,
   ): Promise<T[]> => {
     const colRef = collection(db, 'users', userId, name);
-    if (!lastSyncedAt) {
+    if (!deltaCursorISO) {
       const snap = await getDocs(colRef);
       return extractDocs<T>(snap.docs, name, cloudMetaMap, keepRevisionMeta);
     }
-    const deltaQ = query(colRef, where('updatedAt', '>', lastSyncedAt));
+    const deltaQ = query(colRef, where('updatedAt', '>', deltaCursorISO));
     const snap = await getDocs(deltaQ);
     return extractDocs<T>(snap.docs, name, cloudMetaMap, keepRevisionMeta);
   };
@@ -995,7 +1123,7 @@ async function pushDirtyReconciledItems(
       skippedPermanentError =
         skippedPermanentError ??
         existing.lastError ??
-        'Cloud rejected write (permission-denied). Check your sign-in session, Firestore rules, and document schema; local data remains safe.';
+        'Cloud rejected write (permission-denied). Check your sign-in session and account permissions; local data remains safe.';
       return false;
     }
     if (existing.nextRetryAt && existing.nextRetryAt > nowISO) {
@@ -1208,7 +1336,7 @@ async function runFullSyncInternal(
   assertAuthenticatedOwner(userId);
   const db = getFirebaseFirestore();
   if (!db) {
-    throw new Error('Firebase Firestore is not configured.');
+    throw new Error('Cloud sync is not configured.');
   }
 
   const pushedOutbox = await flushOutboxToFirestore(userId, {
@@ -1457,7 +1585,7 @@ export async function syncResolvedConflictRecord(
   assertAuthenticatedOwner(userId);
   const db = getFirebaseFirestore();
   if (!db) {
-    throw new Error('Firebase Firestore is not configured.');
+    throw new Error('Cloud sync is not configured.');
   }
 
   if (activeSyncPromise) {
@@ -1529,10 +1657,21 @@ export async function syncWithFirestore(
   options: { forceFullPull?: boolean; includeExhausted?: boolean } = {},
 ): Promise<SyncRunResult> {
   if (activeSyncPromise) {
-    return activeSyncPromise;
+    if (
+      activeSyncUserId === userId &&
+      !options.forceFullPull &&
+      !options.includeExhausted
+    ) {
+      return activeSyncPromise;
+    }
+    await activeSyncPromise.catch(() => {});
   }
+  activeSyncUserId = userId;
   activeSyncPromise = runFullSyncInternal(userId, options).finally(() => {
-    activeSyncPromise = null;
+    if (activeSyncUserId === userId) {
+      activeSyncPromise = null;
+      activeSyncUserId = null;
+    }
   });
   return activeSyncPromise;
 }

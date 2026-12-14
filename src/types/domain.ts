@@ -23,6 +23,7 @@ export interface StudentProfileInput {
   batch: string;
   academicYear: string;
   defaultTargetPercentage?: number;
+  semesterStartDate?: ISODateString;
 }
 
 export interface StudentProfile {

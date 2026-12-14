@@ -2,9 +2,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  claimLocalDataForUser,
   clearOwnerLocalData,
   computeSyncCounters,
   EMPTY_APP_STATE,
+  LOCAL_OWNER_UID,
   loadLocalState,
   loadOutboxItems,
   requeueFailedOutboxItems,
@@ -14,6 +16,7 @@ import {
 } from '@/services/localDb';
 import { buildBackupPayload, parseBackupJson } from '@/services/storage';
 import type { AppPersistedState } from '@/types/domain';
+import { getStartupRedirect } from '@/utils/startupFlow';
 
 const mockStore = vi.hoisted(() => new Map<string, string>());
 
@@ -205,5 +208,143 @@ describe('localDb caching, corruption guard, and backup serialization', () => {
     expect(failedEntry?.attempts).toBe(0);
 
     await clearOwnerLocalData(uid);
+  });
+
+  it('claims offline local data into newly signed-in UID, queues cloud outbox uploads, and isolates other accounts', async () => {
+    const uidA = 'uid-claim-account-a';
+    const uidB = 'uid-claim-account-b';
+    await clearOwnerLocalData(LOCAL_OWNER_UID);
+    await clearOwnerLocalData(uidA);
+    await clearOwnerLocalData(uidB);
+
+    const ts = '2026-12-14T08:00:00.000Z';
+    const offlineState: AppPersistedState = {
+      ...EMPTY_APP_STATE,
+      profile: {
+        id: 'profile-1',
+        studentName: 'Student One',
+        collegeName: 'Test College',
+        department: 'Computer Engineering',
+        semester: 'Semester 5',
+        division: 'P',
+        batch: 'P1',
+        academicYear: '2026-27',
+        defaultTargetPercentage: 75,
+        onboardingCompleted: true,
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      semesters: [
+        {
+          id: 'sem-5',
+          name: 'Semester 5',
+          startDate: '2026-07-01',
+          endDate: '2026-12-31',
+          isActive: true,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ],
+      subjects: [
+        {
+          id: 'sub-1',
+          semesterId: 'sem-5',
+          code: 'CS501',
+          name: 'Operating Systems',
+          color: '#285900',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ],
+      slots: [
+        {
+          id: 'slot-1',
+          semesterId: 'sem-5',
+          subjectId: 'sub-1',
+          dayOfWeek: 1,
+          startTime: '09:00',
+          endTime: '10:00',
+          slotType: 'lecture',
+          division: 'P',
+          isVerified: true,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ],
+      attendanceRecords: [
+        {
+          id: 'att_2026-12-14_slot-1',
+          semesterId: 'sem-5',
+          subjectId: 'sub-1',
+          slotId: 'slot-1',
+          date: '2026-12-14',
+          status: 'PRESENT',
+          slotType: 'lecture',
+          markedAt: ts,
+          createdAt: ts,
+          updatedAt: ts,
+          revision: 1,
+          baseRevision: 0,
+          lastSyncedRev: 0,
+          syncStatus: 'pending',
+        },
+      ],
+    };
+
+    await saveLocalState(LOCAL_OWNER_UID, EMPTY_APP_STATE, offlineState, {
+      queueOutbox: false,
+    });
+
+    const claimed = await claimLocalDataForUser(uidA);
+    expect(claimed).toBe(true);
+
+    const userALoaded = await loadLocalState(uidA);
+    expect(userALoaded.profile?.studentName).toBe('Student One');
+    expect(userALoaded.attendanceRecords).toHaveLength(1);
+    expect(userALoaded.attendanceRecords[0]?.status).toBe('PRESENT');
+
+    const userAOutbox = await loadOutboxItems(uidA);
+    const outboxCollections = new Set(userAOutbox.map((item) => item.collection));
+    expect(outboxCollections.has('profile')).toBe(true);
+    expect(outboxCollections.has('semesters')).toBe(true);
+    expect(outboxCollections.has('subjects')).toBe(true);
+    expect(outboxCollections.has('timetableSlots')).toBe(true);
+    expect(outboxCollections.has('attendanceRecords')).toBe(true);
+
+    // Local guest bucket is cleared after claiming so another user cannot inherit it.
+    const guestAfterClaim = await loadLocalState(LOCAL_OWNER_UID);
+    expect(guestAfterClaim.profile).toBeNull();
+    expect(guestAfterClaim.attendanceRecords).toHaveLength(0);
+
+    // Account B stays completely isolated.
+    const userBLoaded = await loadLocalState(uidB);
+    expect(userBLoaded.profile).toBeNull();
+    expect(userBLoaded.attendanceRecords).toHaveLength(0);
+    expect(await loadOutboxItems(uidB)).toEqual([]);
+
+    await clearOwnerLocalData(uidA);
+    await clearOwnerLocalData(uidB);
+  });
+
+  it('routes authenticated users with resolved onboarding state cleanly', () => {
+    expect(
+      getStartupRedirect({
+        isHydrated: true,
+        isAuthenticated: true,
+        isProfileResolved: true,
+        onboardingCompleted: false,
+        currentSegment: '(tabs)',
+      }),
+    ).toBe('/onboarding?step=profile');
+
+    expect(
+      getStartupRedirect({
+        isHydrated: true,
+        isAuthenticated: true,
+        isProfileResolved: true,
+        onboardingCompleted: true,
+        currentSegment: 'onboarding',
+      }),
+    ).toBe('/');
   });
 });

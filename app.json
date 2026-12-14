@@ -12,9 +12,8 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#285900",
-        "foregroundImage": "./assets/images/android-icon-foreground.png",
-        "monochromeImage": "./assets/images/android-icon-monochrome.png"
+        "backgroundColor": "#FFFFFF",
+        "foregroundImage": "./assets/images/android-icon-foreground.png"
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.vishvam_modiiiiii.attendanceos"
@@ -53,6 +52,12 @@
       "eas": {
         "projectId": "f68a7ed1-e6a5-448b-a507-28e2dbf7c62a"
       }
+    },
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/f68a7ed1-e6a5-448b-a507-28e2dbf7c62a"
     }
   }
 }

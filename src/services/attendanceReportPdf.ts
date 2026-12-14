@@ -160,19 +160,41 @@ export function buildAttendanceReport(
   );
 
   const sessionSets = semesters.map((semester) => {
+    const effectiveStart =
+      filters.startDate && filters.startDate > semester.startDate
+        ? filters.startDate
+        : semester.startDate;
+    const effectiveEnd =
+      filters.endDate && semester.endDate
+        ? filters.endDate < semester.endDate
+          ? filters.endDate
+          : semester.endDate
+        : filters.endDate || semester.endDate || undefined;
     const semesterSlots = slots.filter((slot) => slot.semesterId === semester.id);
     const semesterSubjects = subjects.filter((subject) => subject.semesterId === semester.id);
-    const semesterRecords = records.filter((record) => record.semesterId === semester.id);
+    const semesterRecords = records.filter(
+      (record) =>
+        record.semesterId === semester.id &&
+        record.date >= effectiveStart &&
+        (!effectiveEnd || record.date <= effectiveEnd),
+    );
     const semesterHolidays = activeHolidays.filter(
-      (holiday) => !holiday.semesterId || holiday.semesterId === semester.id,
+      (holiday) =>
+        (!holiday.semesterId || holiday.semesterId === semester.id) &&
+        holiday.date >= effectiveStart &&
+        (!effectiveEnd || holiday.date <= effectiveEnd),
     );
     const semesterExceptions = activeExceptions.filter(
-      (exception) => exception.semesterId === semester.id,
+      (exception) =>
+        exception.semesterId === semester.id &&
+        exception.date >= effectiveStart &&
+        (!effectiveEnd || exception.date <= effectiveEnd),
     );
 
-    const periodStart = filters.startDate || semester.startDate;
-    const lookbackFromRange = periodStart
-      ? Math.min(3660, Math.max(90, diffDaysInclusive(periodStart, options.todayISO)))
+    const endCursor =
+      effectiveEnd && effectiveEnd < options.todayISO ? effectiveEnd : options.todayISO;
+    const lookbackFromRange = effectiveStart
+      ? Math.min(3660, Math.max(0, diffDaysInclusive(effectiveStart, endCursor)))
       : 365;
 
     const generated = buildEngineSessionsFromSchedule({
@@ -182,9 +204,9 @@ export function buildAttendanceReport(
       semesters: [semester],
       holidays: semesterHolidays,
       exceptions: semesterExceptions,
-      anchorDateISO: options.todayISO,
+      anchorDateISO: endCursor,
       lookbackDays: lookbackFromRange,
-      semesterStartDate: semester.startDate,
+      semesterStartDate: effectiveStart,
       filters: { division: state.profile?.division, batch: state.profile?.batch },
     });
 
@@ -289,7 +311,21 @@ export function buildAttendanceReport(
       noData: !sub.overall.hasEligibleSessions,
     }));
 
+  const semesterById = new Map(semesters.map((semester) => [semester.id, semester]));
+  const earliestSemesterStart = semesters.length > 0
+    ? semesters.map((s) => s.startDate).sort()[0]
+    : undefined;
+  const latestSemesterEnd = semesters.length > 0
+    ? semesters.map((s) => s.endDate).sort().slice(-1)[0]
+    : undefined;
+
   const holidays: AttendanceReportHolidaySummary[] = activeHolidays
+    .filter((h) => {
+      const sem = h.semesterId ? semesterById.get(h.semesterId) : undefined;
+      const semStart = sem?.startDate ?? earliestSemesterStart;
+      const semEnd = sem?.endDate ?? latestSemesterEnd;
+      return (!semStart || h.date >= semStart) && (!semEnd || h.date <= semEnd);
+    })
     .filter((h) => !filters.startDate || h.date >= filters.startDate)
     .filter((h) => !filters.endDate || h.date <= filters.endDate)
     .map((h) => ({
@@ -318,6 +354,11 @@ export function buildAttendanceReport(
   }
   for (const ex of activeExceptions) {
     if (ex.type !== 'cancelled') continue;
+    const sem = semesterById.get(ex.semesterId);
+    const semStart = sem?.startDate ?? earliestSemesterStart;
+    const semEnd = sem?.endDate ?? latestSemesterEnd;
+    if (semStart && ex.date < semStart) continue;
+    if (semEnd && ex.date > semEnd) continue;
     if (filters.startDate && ex.date < filters.startDate) continue;
     if (filters.endDate && ex.date > filters.endDate) continue;
     const slot = ex.slotId ? slotsById.get(ex.slotId) : undefined;
@@ -347,7 +388,20 @@ export function buildAttendanceReport(
 
   const reportPeriodLabel = (() => {
     if (filters.startDate || filters.endDate) {
-      return `${filters.startDate || 'Start'} – ${filters.endDate || options.todayISO}`;
+      const boundStart =
+        semesters.length === 1 &&
+        filters.startDate &&
+        filters.startDate < semesters[0].startDate
+          ? semesters[0].startDate
+          : filters.startDate || (semesters[0]?.startDate ?? 'Start');
+      const boundEnd =
+        semesters.length === 1 &&
+        filters.endDate &&
+        semesters[0].endDate &&
+        filters.endDate > semesters[0].endDate
+          ? semesters[0].endDate
+          : filters.endDate || options.todayISO;
+      return `${boundStart} – ${boundEnd}`;
     }
     if (semesters.length === 1) {
       return `${semesters[0].startDate} – ${semesters[0].endDate}`;

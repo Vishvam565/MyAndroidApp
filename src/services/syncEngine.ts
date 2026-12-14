@@ -668,8 +668,8 @@ export function classifyFirestoreSyncError(error: unknown): {
     return {
       kind: 'permanent',
       message: code.includes('permission-denied')
-        ? 'Cloud rejected write (permission-denied). Check your sign-in session, Firestore rules, and document schema; local data remains safe.'
-        : `Cloud rejected write (${code || 'validation'}). Verify Firestore rules or data schema; local data remains safe.`,
+        ? 'Cloud rejected write (permission-denied). Check your sign-in session and account permissions; local data remains safe.'
+        : `Cloud rejected write (${code || 'validation'}). Local data remains safe.`,
     };
   }
 

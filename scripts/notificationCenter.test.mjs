@@ -210,7 +210,7 @@ describe("notification center engine and attendance PDF removal regressions", ()
     assert.equal(resolveSafeNotificationRoute(undefined), "/(tabs)");
   });
 
-  it("removes PDF share/export from Attendance tab while preserving Reports PDF export", () => {
+  it("isolates all PDF controls inside the HeaderActions PDF icon route and removes PDF UI from tabs", () => {
     const attendanceSource = fs.readFileSync(
       path.resolve("src/app/(tabs)/attendance.tsx"),
       "utf8",
@@ -219,11 +219,24 @@ describe("notification center engine and attendance PDF removal regressions", ()
       path.resolve("src/app/(tabs)/reports.tsx"),
       "utf8",
     );
+    const headerActionsSource = fs.readFileSync(
+      path.resolve("src/components/HeaderActions.tsx"),
+      "utf8",
+    );
+    const pdfRouteSource = fs.readFileSync(
+      path.resolve("src/app/pdf-report.tsx"),
+      "utf8",
+    );
 
-    assert.equal(attendanceSource.includes("useAttendancePdfExport"), false);
-    assert.equal(attendanceSource.includes("AttendancePdfPreviewModal"), false);
-    assert.equal(attendanceSource.includes("Share PDF"), false);
-    assert.equal(reportsSource.includes("useAttendancePdfExport"), true);
-    assert.equal(reportsSource.includes("AttendancePdfPreviewModal"), true);
+    for (const tabSource of [attendanceSource, reportsSource]) {
+      assert.equal(tabSource.includes("useAttendancePdfExport"), false);
+      assert.equal(tabSource.includes("AttendancePdfPreviewModal"), false);
+      assert.equal(tabSource.includes("Share PDF"), false);
+      assert.equal(tabSource.includes("Preview PDF"), false);
+    }
+
+    assert.equal(headerActionsSource.includes("/pdf-report"), true);
+    assert.equal(pdfRouteSource.includes("useAttendancePdfExport"), true);
+    assert.equal(pdfRouteSource.includes("AttendancePdfPreviewModal"), true);
   });
 });

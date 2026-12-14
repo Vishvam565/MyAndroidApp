@@ -173,7 +173,7 @@ export function ConflictReviewSection({
               </Text>
               <Text style={[styles.metaLine, { color: p.textSecondary }]}>
                 Reconnect to the internet before resolving so AttendanceOS can back up both
-                versions, sync to Firestore, and verify cloud convergence.
+                versions, sync to the cloud, and verify convergence.
               </Text>
             </Card>
           ) : null}
@@ -411,7 +411,7 @@ export function ConflictReviewSection({
                           Local and Cloud copies are backed up locally first.
                         </Text>
                         <Text style={[styles.metaLine, { color: p.textSecondary }]}>
-                          • The selected version syncs directly to Cloud Firestore and is verified
+                          • The selected version syncs directly to the cloud and is verified
                           before clearing this warning. If offline or sync fails, the conflict stays
                           open.
                         </Text>
@@ -438,7 +438,7 @@ export function ConflictReviewSection({
                         <View style={styles.syncingRow}>
                           <ActivityIndicator size="small" color={p.primary} />
                           <Text style={[styles.metaLine, { color: p.primary }]}>
-                            Syncing and verifying with Cloud Firestore…
+                            Syncing and verifying with cloud…
                           </Text>
                         </View>
                       ) : null}

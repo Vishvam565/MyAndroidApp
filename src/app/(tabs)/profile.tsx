@@ -28,6 +28,7 @@ import { DEFAULT_ATTENDANCE_TARGET } from "@/constants/app";
 import { useAppPalette } from "@/constants/palette";
 import { useAttendance } from "@/context/AttendanceContext";
 import { buildBackupPayload, parseBackupJson } from "@/services/storage";
+import { getTodayISODate } from "@/utils/date";
 import {
   getProfileInitials,
   validateStudentProfileInput,
@@ -41,6 +42,7 @@ export default function ProfileScreen() {
   const [conflictsY, setConflictsY] = useState<number | null>(null);
   const {
     state,
+    activeSemester,
     syncStatus,
     conflicts,
     conflictBackups,
@@ -81,6 +83,9 @@ export default function ProfileScreen() {
   const [academicYear, setAcademicYear] = useState(
     profile?.academicYear ?? "2026-27",
   );
+  const [semesterStartDate, setSemesterStartDate] = useState(
+    activeSemester?.startDate ?? getTodayISODate(),
+  );
   const [target, setTarget] = useState(
     profile?.defaultTargetPercentage ?? DEFAULT_ATTENDANCE_TARGET,
   );
@@ -94,12 +99,18 @@ export default function ProfileScreen() {
     setDivision(profile?.division ?? "");
     setBatch(profile?.batch ?? "");
     setAcademicYear(profile?.academicYear ?? "2026-27");
+    setSemesterStartDate(activeSemester?.startDate ?? getTodayISODate());
     setTarget(profile?.defaultTargetPercentage ?? DEFAULT_ATTENDANCE_TARGET);
     setProfileError(null);
     setEditModal(true);
   };
 
   const handleSaveProfile = () => {
+    const cleanStart = semesterStartDate.trim();
+    if (cleanStart && !/^\d{4}-\d{2}-\d{2}$/.test(cleanStart)) {
+      setProfileError("Semester start date must be YYYY-MM-DD (e.g. 2026-12-14).");
+      return;
+    }
     const res = validateStudentProfileInput({
       studentName,
       collegeName,
@@ -115,7 +126,13 @@ export default function ProfileScreen() {
       setProfileError(firstErr);
       return;
     }
-    saveProfile(res.normalized, true);
+    saveProfile(
+      {
+        ...res.normalized,
+        semesterStartDate: cleanStart || undefined,
+      },
+      true,
+    );
     setEditModal(false);
   };
 
@@ -218,15 +235,15 @@ export default function ProfileScreen() {
 
   const syncLabel =
     syncStatus.status === "synced"
-      ? "Cloud Synced"
+      ? "Synced"
       : syncStatus.status === "syncing"
-        ? "Syncing..."
+        ? "Syncing"
         : syncStatus.status === "auth-required"
-          ? "Re-auth Needed"
+          ? "Login required"
           : syncStatus.status === "offline"
-            ? "Offline Mode"
+            ? "Offline"
             : syncStatus.status === "error"
-              ? "Sync Issue"
+              ? "Sync failed"
               : "Local Only";
 
   return (
@@ -263,7 +280,7 @@ export default function ProfileScreen() {
         </Pressable>
       </Card>
 
-      {/* Cloud Firestore Sync & Account */}
+      {/* Cloud Sync & Account */}
       <SectionTitle title="Cloud Sync & Account" />
       <Card style={{ gap: 10 }}>
         <View style={styles.switchRow}>
@@ -276,11 +293,11 @@ export default function ProfileScreen() {
             <Text style={[styles.prefSub, { color: p.textMuted }]}>
               {syncStatus.userId
                 ? syncStatus.status === "error"
-                  ? "Cloud Firestore + offline cache • Sync failed — review details below"
+                  ? "Cloud Sync + offline cache • Sync failed — review details below"
                   : syncStatus.status === "auth-required"
-                    ? "Cloud Firestore + offline cache • Sign in again to resume sync"
-                    : `Cloud Firestore + offline cache${syncStatus.lastSyncedAt ? ` • Last synced ${new Date(syncStatus.lastSyncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
-                : "Stored locally on this device. Sign in to sync securely with Cloud Firestore."}
+                    ? "Cloud Sync + offline cache • Sign in again to resume sync"
+                    : `Cloud Sync + offline cache${syncStatus.lastSyncedAt ? ` • Last synced ${new Date(syncStatus.lastSyncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
+                : "Stored locally on this device. Sign in to sync securely with the cloud."}
             </Text>
           </View>
           <Badge label={syncLabel} tone={syncTone} />
@@ -336,7 +353,7 @@ export default function ProfileScreen() {
             <ActionButton
               title={
                 syncStatus.status === "syncing"
-                  ? "Syncing with Firestore..."
+                  ? "Syncing with cloud..."
                   : "Sync Now"
               }
               icon="sync-outline"
@@ -656,6 +673,30 @@ export default function ProfileScreen() {
                       color: p.text,
                     },
                   ]}
+                />
+              </View>
+              <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+                <TextInput
+                  value={semesterStartDate}
+                  onChangeText={setSemesterStartDate}
+                  placeholder="Semester Start (YYYY-MM-DD)"
+                  placeholderTextColor={p.textMuted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={[
+                    styles.input,
+                    {
+                      flex: 1,
+                      backgroundColor: p.cardMuted,
+                      borderColor: p.border,
+                      color: p.text,
+                    },
+                  ]}
+                />
+                <Chip
+                  label="Today"
+                  selected={semesterStartDate.trim() === getTodayISODate()}
+                  onPress={() => setSemesterStartDate(getTodayISODate())}
                 />
               </View>
               <View style={styles.switchRow}>

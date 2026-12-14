@@ -9,9 +9,11 @@ import {
   cleanupTemporaryPdfFiles,
   generateShareablePdfFile,
   previewPdfDocument,
+  resolveSharedReportPdf,
   savePdfDocumentToDevice,
   sharePdfDocument,
 } from '@/services/pdfExportService';
+import type { AppPersistedState, Semester } from '@/types/domain';
 
 const mockCanPreview = vi.fn(async () => true);
 const mockPreview = vi.fn(async () => undefined);
@@ -51,6 +53,7 @@ vi.mock('expo-file-system/legacy', () => ({
     exists: uri.includes('printed-temp') || uri.includes('AttendanceOS_Semester_4'),
     size: 2048,
   })),
+  makeDirectoryAsync: vi.fn(async () => undefined),
   deleteAsync: vi.fn(async () => undefined),
   writeAsStringAsync: vi.fn(async () => undefined),
   readAsStringAsync: vi.fn(async () => 'JVBERi0xLjQgdGVzdA=='),
@@ -85,7 +88,9 @@ describe('pdfExportService Android & Web export flows', () => {
     const filename = buildSemesterReportFilename('Semester 4');
     const generated = await generateShareablePdfFile(html, filename);
     expect(generated.filename).toBe('AttendanceOS_Semester_4_Attendance_Report.pdf');
-    expect(generated.uri).toBe('file:///cache/AttendanceOS_Semester_4_Attendance_Report.pdf');
+    expect(generated.uri).toMatch(
+      /^file:\/\/\/cache\/attendanceos-pdf-[^/]+\/AttendanceOS_Semester_4_Attendance_Report\.pdf$/,
+    );
     expect(Print.printToFileAsync).toHaveBeenCalledWith({
       html,
       width: 595,
@@ -93,7 +98,7 @@ describe('pdfExportService Android & Web export flows', () => {
       base64: true,
     });
     expect(LegacyFileSystem.writeAsStringAsync).toHaveBeenCalledWith(
-      'file:///cache/AttendanceOS_Semester_4_Attendance_Report.pdf',
+      generated.uri,
       'JVBERi0xLjQgdGVzdA==',
       expect.objectContaining({ encoding: 'base64' }),
     );
@@ -121,6 +126,21 @@ describe('pdfExportService Android & Web export flows', () => {
     });
     expect(previewMsg).toContain('Opened PDF preview');
 
+    // If the cached preview file vanished, previewPdfDocument regenerates from HTML before previewing.
+    vi.mocked(LegacyFileSystem.getInfoAsync).mockResolvedValueOnce({
+      exists: false,
+      isDirectory: false,
+      uri: generated.uri,
+    } as never);
+    const regeneratedPreviewMsg = await previewPdfDocument({
+      uri: generated.uri,
+      html,
+      filename: generated.filename,
+      base64: generated.base64,
+    });
+    expect(regeneratedPreviewMsg).toContain('Opened PDF preview');
+    expect(Print.printToFileAsync).toHaveBeenCalledTimes(2);
+
     const saveResult = await savePdfDocumentToDevice({
       uri: generated.uri,
       html,
@@ -141,7 +161,7 @@ describe('pdfExportService Android & Web export flows', () => {
       base64: generated.base64,
     });
     expect(Sharing.shareAsync).toHaveBeenCalledWith(
-      'file:///cache/AttendanceOS_Semester_4_Attendance_Report.pdf',
+      generated.uri,
       expect.objectContaining({ mimeType: 'application/pdf' }),
     );
     expect(shared.message).toContain('AttendanceOS_Semester_4_Attendance_Report.pdf');
@@ -163,5 +183,154 @@ describe('pdfExportService Android & Web export flows', () => {
     });
     expect(Print.printAsync).toHaveBeenCalledWith({ html });
     expect(shared.message).toContain('Save as PDF');
+  });
+
+  it('Test B & F: preview and share produce the identical finalized PDF and invalidate stale cache on data/settings change', async () => {
+    const sem: Semester = {
+      id: 'sem-sep',
+      name: 'Semester 5',
+      startDate: '2026-09-14',
+      endDate: '2026-12-31',
+      isActive: true,
+      createdAt: '2026-09-01T00:00:00.000Z',
+      updatedAt: '2026-09-01T00:00:00.000Z',
+    };
+    const baseState: AppPersistedState = {
+      version: 1,
+      profile: {
+        id: 'profile-1',
+        studentName: 'Vishvam',
+        collegeName: 'College',
+        department: 'CE',
+        semester: 'Semester 5',
+        division: 'P',
+        batch: 'P1',
+        academicYear: '2026-27',
+        defaultTargetPercentage: 75,
+        onboardingCompleted: true,
+        createdAt: '2026-09-01T00:00:00.000Z',
+        updatedAt: '2026-09-01T00:00:00.000Z',
+      },
+      semesters: [sem],
+      subjects: [
+        {
+          id: 'sub-os',
+          semesterId: sem.id,
+          code: 'CS501',
+          name: 'Operating Systems',
+          color: '#285900',
+          targetPercentage: 75,
+          createdAt: '2026-09-01T00:00:00.000Z',
+          updatedAt: '2026-09-01T00:00:00.000Z',
+        },
+      ],
+      slots: [],
+      attendanceRecords: [
+        {
+          id: 'att-before',
+          semesterId: sem.id,
+          subjectId: 'sub-os',
+          slotId: 'slot-1',
+          date: '2026-09-13',
+          status: 'ABSENT',
+          slotType: 'lecture',
+          markedAt: '2026-09-13T10:00:00.000Z',
+          updatedAt: '2026-09-13T10:00:00.000Z',
+        },
+        {
+          id: 'att-on-start',
+          semesterId: sem.id,
+          subjectId: 'sub-os',
+          slotId: 'slot-1',
+          date: '2026-09-14',
+          status: 'PRESENT',
+          slotType: 'lecture',
+          markedAt: '2026-09-14T10:00:00.000Z',
+          updatedAt: '2026-09-14T10:00:00.000Z',
+        },
+      ],
+      holidays: [],
+      exceptions: [],
+      settings: { theme: 'light', splitTheoryPractical: true, lowAttendanceAlerts: true },
+    };
+
+    const mockPrintOutput = (html: string) => ({
+      uri: 'file:///cache/attendanceos-pdf-1/AttendanceOS_Semester_5_Attendance_Report.pdf',
+      base64: Buffer.from(html, 'utf8').toString('base64'),
+      numberOfPages: 1,
+    });
+    vi.mocked(Print.printToFileAsync).mockImplementation(async (opts) => mockPrintOutput(opts?.html ?? ''));
+    vi.mocked(LegacyFileSystem.getInfoAsync).mockResolvedValue({ exists: true, size: 4096 } as never);
+
+    // 1. Preview resolution generates finalized PDF
+    const previewResolved = await resolveSharedReportPdf({
+      state: baseState,
+      activeSemester: sem,
+      todayISO: '2026-09-16',
+    });
+    await previewPdfDocument(previewResolved.pdf);
+
+    // 2. Share resolution reuses the exact same finalized document & bytes
+    const shareResolved = await resolveSharedReportPdf({
+      state: baseState,
+      activeSemester: sem,
+      todayISO: '2026-09-16',
+      cachedPdf: previewResolved.pdf,
+    });
+    await sharePdfDocument(shareResolved.pdf);
+
+    expect(shareResolved.pdf.uri).toBe(previewResolved.pdf.uri);
+    expect(shareResolved.pdf.html).toBe(previewResolved.pdf.html);
+    expect(shareResolved.pdf.base64).toBe(previewResolved.pdf.base64);
+    expect(shareResolved.report.attendance.overall.percentage).toBe(100);
+    expect(previewResolved.pdf.html).not.toContain('13 Sept 2026');
+    expect(previewResolved.pdf.html).toContain('14 Sept 2026');
+    expect(Print.printToFileAsync).toHaveBeenCalledTimes(1);
+
+    // 3. Test F: Mutating settings / attendance invalidates cached PDF cleanly
+    const updatedState: AppPersistedState = {
+      ...baseState,
+      attendanceRecords: [
+        ...baseState.attendanceRecords,
+        {
+          id: 'att-day-2',
+          semesterId: sem.id,
+          subjectId: 'sub-os',
+          slotId: 'slot-1',
+          date: '2026-09-15',
+          status: 'ABSENT',
+          slotType: 'lab',
+          markedAt: '2026-09-15T10:00:00.000Z',
+          updatedAt: '2026-09-15T10:00:00.000Z',
+        },
+      ],
+    };
+
+    const nextShareResolved = await resolveSharedReportPdf({
+      state: updatedState,
+      activeSemester: sem,
+      todayISO: '2026-09-16',
+      cachedPdf: previewResolved.pdf,
+    });
+    expect(Print.printToFileAsync).toHaveBeenCalledTimes(2);
+    expect(nextShareResolved.pdf.html).not.toBe(previewResolved.pdf.html);
+    expect(nextShareResolved.pdf.html).toContain('15 Sept 2026');
+    expect(nextShareResolved.report.attendance.overall.percentage).toBe(50);
+
+    // 4. Changing user From/To date range filters PDF & calculations cleanly and invalidates previous cache
+    const customRangeResolved = await resolveSharedReportPdf({
+      state: updatedState,
+      activeSemester: sem,
+      todayISO: '2026-09-16',
+      startDate: '2026-09-15',
+      endDate: '2026-09-15',
+      cachedPdf: nextShareResolved.pdf,
+    });
+    expect(Print.printToFileAsync).toHaveBeenCalledTimes(3);
+    expect(customRangeResolved.report.reportPeriodLabel).toBe('2026-09-15 – 2026-09-15');
+    expect(customRangeResolved.report.attendance.overall.absentCount).toBe(1);
+    expect(customRangeResolved.report.attendance.overall.presentCount).toBe(0);
+    expect(customRangeResolved.pdf.html).toContain('15 Sept 2026');
+    expect(customRangeResolved.pdf.html).not.toContain('14 Sept 2026');
   });
 });

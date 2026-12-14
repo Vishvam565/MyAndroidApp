@@ -44,11 +44,11 @@ describe('authValidation input and Firebase error handling', () => {
     );
     assert.match(
       formatFirebaseAuthError({ code: 'auth/operation-not-allowed' }),
-      /not enabled in Firebase Authentication/i,
+      /unavailable for Cloud Sync/i,
     );
     assert.match(
       formatFirebaseAuthError({ code: 'auth/configuration-not-found' }),
-      /not enabled in Firebase Authentication/i,
+      /unavailable for Cloud Sync/i,
     );
   });
 });
