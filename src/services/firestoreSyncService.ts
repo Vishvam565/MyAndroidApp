@@ -33,10 +33,12 @@ import {
   replaceMergedLocalState,
   saveUnresolvedConflicts,
   setLastSyncTimestamp,
+  upsertOutboxFailures,
   type OutboxCommitRef,
 } from '@/services/localDb';
 import {
   classifyFirestoreSyncError,
+  compareIsoTimestamps,
   computeBackoffDelayMs,
   getAttendanceDedupKey,
   isTrueDivergentConflict,
@@ -60,8 +62,10 @@ import type {
 } from '@/types/domain';
 
 const BATCH_LIMIT = 400;
+const LOCAL_ECHO_SUPPRESSION_MS = 5000;
 let activeSyncPromise: Promise<SyncRunResult> | null = null;
 let lastLocalCloudWriteAtMs = 0;
+let activeCloudWritesCount = 0;
 
 export class SyncAuthRequiredError extends Error {
   constructor(message: string) {
@@ -112,7 +116,380 @@ function resolveDocRef(
   return doc(db, 'users', userId, collectionName, docId);
 }
 
-function parseOutboxPayload(item: SyncOutboxItem, deviceId: string): Record<string, unknown> {
+const STRICT_APP_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const TIME_24_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+interface CloudDocMeta {
+  revision?: number;
+  createdAt?: string;
+  date?: string;
+  slotId?: string;
+  semesterId?: string;
+  subjectId?: string;
+}
+
+const ALLOWED_COLLECTION_KEYS: Record<SyncCollectionName, ReadonlySet<string>> = {
+  profile: new Set([
+    'id',
+    'studentName',
+    'collegeName',
+    'department',
+    'semester',
+    'division',
+    'batch',
+    'academicYear',
+    'defaultTargetPercentage',
+    'onboardingCompleted',
+    'createdAt',
+    'updatedAt',
+    'ownerUid',
+    'deviceId',
+    'revision',
+    'cloudSyncedAt',
+  ]),
+  settings: new Set([
+    'theme',
+    'splitTheoryPractical',
+    'lowAttendanceAlerts',
+    'updatedAt',
+    'ownerUid',
+    'deviceId',
+    'revision',
+    'cloudSyncedAt',
+  ]),
+  semesters: new Set([
+    'id',
+    'name',
+    'startDate',
+    'endDate',
+    'isActive',
+    'createdAt',
+    'updatedAt',
+    'deletedAt',
+    'ownerUid',
+    'deviceId',
+    'revision',
+    'cloudSyncedAt',
+  ]),
+  subjects: new Set([
+    'id',
+    'semesterId',
+    'code',
+    'name',
+    'color',
+    'credits',
+    'targetPercentage',
+    'instructor',
+    'createdAt',
+    'updatedAt',
+    'deletedAt',
+    'ownerUid',
+    'deviceId',
+    'revision',
+    'cloudSyncedAt',
+  ]),
+  timetableSlots: new Set([
+    'id',
+    'semesterId',
+    'subjectId',
+    'dayOfWeek',
+    'startTime',
+    'endTime',
+    'room',
+    'faculty',
+    'division',
+    'batch',
+    'slotType',
+    'isVerified',
+    'createdAt',
+    'updatedAt',
+    'deletedAt',
+    'ownerUid',
+    'deviceId',
+    'revision',
+    'cloudSyncedAt',
+  ]),
+  attendanceRecords: new Set([
+    'id',
+    'semesterId',
+    'subjectId',
+    'slotId',
+    'date',
+    'status',
+    'slotType',
+    'startTime',
+    'endTime',
+    'subjectCode',
+    'subjectName',
+    'notes',
+    'markedAt',
+    'createdAt',
+    'updatedAt',
+    'serverUpdatedAt',
+    'editCount',
+    'revision',
+    'baseRevision',
+    'deviceId',
+    'syncStatus',
+    'deletedAt',
+    'ownerUid',
+    'cloudSyncedAt',
+  ]),
+  holidays: new Set([
+    'id',
+    'semesterId',
+    'date',
+    'title',
+    'createdAt',
+    'updatedAt',
+    'deletedAt',
+    'ownerUid',
+    'deviceId',
+    'revision',
+    'cloudSyncedAt',
+  ]),
+  exceptions: new Set([
+    'id',
+    'semesterId',
+    'date',
+    'slotId',
+    'subjectId',
+    'type',
+    'newStartTime',
+    'newEndTime',
+    'newRoom',
+    'newFaculty',
+    'slotType',
+    'division',
+    'batch',
+    'reason',
+    'createdAt',
+    'updatedAt',
+    'deletedAt',
+    'ownerUid',
+    'deviceId',
+    'revision',
+    'cloudSyncedAt',
+  ]),
+};
+
+function cloudMetaKey(collectionName: SyncCollectionName, docId: string): string {
+  return `${collectionName}::${docId}`;
+}
+
+function toStrictIsoTimestamp(value: unknown, fallbackISO: string): string {
+  if (typeof value === 'string') {
+    if (STRICT_APP_ISO_RE.test(value)) return value;
+    const ms = Date.parse(value);
+    if (!Number.isNaN(ms)) return new Date(ms).toISOString();
+  }
+  if (STRICT_APP_ISO_RE.test(fallbackISO)) return fallbackISO;
+  const fallbackMs = Date.parse(fallbackISO);
+  return Number.isNaN(fallbackMs)
+    ? new Date().toISOString()
+    : new Date(fallbackMs).toISOString();
+}
+
+function sanitizeTimeField(
+  obj: Record<string, unknown>,
+  field: 'startTime' | 'endTime' | 'newStartTime' | 'newEndTime',
+  fallbackRequired?: string,
+): void {
+  const val = obj[field];
+  if (typeof val === 'string' && TIME_24_RE.test(val)) {
+    return;
+  }
+  if (fallbackRequired) {
+    obj[field] = fallbackRequired;
+  } else {
+    delete obj[field];
+  }
+}
+
+function extractCloudDocMeta(raw: Record<string, unknown>): CloudDocMeta {
+  return {
+    revision:
+      typeof raw.revision === 'number' && Number.isFinite(raw.revision)
+        ? Math.trunc(raw.revision)
+        : undefined,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : undefined,
+    date: typeof raw.date === 'string' ? raw.date : undefined,
+    slotId: typeof raw.slotId === 'string' ? raw.slotId : undefined,
+    semesterId: typeof raw.semesterId === 'string' ? raw.semesterId : undefined,
+    subjectId: typeof raw.subjectId === 'string' ? raw.subjectId : undefined,
+  };
+}
+
+function filterAllowedFields(
+  collectionName: SyncCollectionName,
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  const allowed = ALLOWED_COLLECTION_KEYS[collectionName];
+  const filtered: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(payload)) {
+    if (allowed.has(k)) {
+      filtered[k] = v;
+    }
+  }
+  return filtered;
+}
+
+function normalizeCloudDocPayload(params: {
+  collection: SyncCollectionName;
+  docId: string;
+  userId: string;
+  rawPayload: Record<string, unknown>;
+  deviceId: string;
+  cloudMeta?: CloudDocMeta;
+  isDelete?: boolean;
+  includeServerTimestamp?: boolean;
+}): Record<string, unknown> {
+  const { collection: col, docId, userId, deviceId, cloudMeta, isDelete } = params;
+  const sanitized = stripUndefinedFields({ ...params.rawPayload });
+  delete sanitized.lastSyncedRev;
+  delete sanitized.ownerUid;
+  delete sanitized.cloudSyncedAt;
+
+  const fallbackIso = toStrictIsoTimestamp(
+    sanitized.updatedAt ?? sanitized.createdAt ?? sanitized.markedAt,
+    new Date().toISOString(),
+  );
+  const updatedAt = toStrictIsoTimestamp(sanitized.updatedAt, fallbackIso);
+
+  const localRev =
+    typeof sanitized.revision === 'number' && Number.isFinite(sanitized.revision)
+      ? Math.max(1, Math.trunc(sanitized.revision))
+      : 1;
+  const cloudRev =
+    typeof cloudMeta?.revision === 'number' && cloudMeta.revision >= 1
+      ? Math.trunc(cloudMeta.revision)
+      : 0;
+  // Ensure monotonic integer revision >= resource.data.revision when updating existing docs.
+  const revision = cloudRev > 0 ? Math.max(localRev, cloudRev + 1) : localRev;
+
+  const resolvedDeviceId =
+    typeof sanitized.deviceId === 'string' && sanitized.deviceId ? sanitized.deviceId : deviceId;
+
+  if (col === 'settings') {
+    return filterAllowedFields(col, {
+      theme: sanitized.theme === 'dark' ? 'dark' : 'light',
+      splitTheoryPractical: Boolean(sanitized.splitTheoryPractical),
+      lowAttendanceAlerts: Boolean(sanitized.lowAttendanceAlerts),
+      updatedAt,
+      ownerUid: userId,
+      deviceId: resolvedDeviceId,
+      revision,
+      ...(params.includeServerTimestamp !== false ? { cloudSyncedAt: serverTimestamp() } : {}),
+    });
+  }
+
+  const createdAt = cloudMeta?.createdAt
+    ? toStrictIsoTimestamp(cloudMeta.createdAt, fallbackIso)
+    : toStrictIsoTimestamp(sanitized.createdAt ?? sanitized.markedAt ?? updatedAt, fallbackIso);
+
+  if (col === 'profile') {
+    const targetPctRaw =
+      typeof sanitized.defaultTargetPercentage === 'number' &&
+      Number.isFinite(sanitized.defaultTargetPercentage)
+        ? sanitized.defaultTargetPercentage
+        : 75;
+    return filterAllowedFields(col, {
+      id: typeof sanitized.id === 'string' && sanitized.id ? sanitized.id : userId,
+      ...(typeof sanitized.studentName === 'string'
+        ? { studentName: sanitized.studentName }
+        : {}),
+      collegeName:
+        typeof sanitized.collegeName === 'string' && sanitized.collegeName
+          ? sanitized.collegeName
+          : 'College',
+      department:
+        typeof sanitized.department === 'string' && sanitized.department
+          ? sanitized.department
+          : 'Department',
+      semester:
+        typeof sanitized.semester === 'string' && sanitized.semester ? sanitized.semester : '1',
+      division:
+        typeof sanitized.division === 'string' && sanitized.division ? sanitized.division : 'A',
+      batch: typeof sanitized.batch === 'string' && sanitized.batch ? sanitized.batch : 'A1',
+      academicYear:
+        typeof sanitized.academicYear === 'string' && sanitized.academicYear
+          ? sanitized.academicYear
+          : String(new Date().getFullYear()),
+      defaultTargetPercentage: Math.min(100, Math.max(0, targetPctRaw)),
+      onboardingCompleted: Boolean(sanitized.onboardingCompleted),
+      createdAt,
+      updatedAt,
+      ownerUid: userId,
+      deviceId: resolvedDeviceId,
+      revision,
+      ...(params.includeServerTimestamp !== false ? { cloudSyncedAt: serverTimestamp() } : {}),
+    });
+  }
+
+  const deletedIso =
+    isDelete || typeof sanitized.deletedAt === 'string'
+      ? toStrictIsoTimestamp(sanitized.deletedAt, updatedAt)
+      : undefined;
+
+  if (col === 'timetableSlots') {
+    const dow =
+      typeof sanitized.dayOfWeek === 'number' && Number.isFinite(sanitized.dayOfWeek)
+        ? Math.min(6, Math.max(0, Math.trunc(sanitized.dayOfWeek)))
+        : 1;
+    sanitized.dayOfWeek = dow;
+    sanitizeTimeField(sanitized, 'startTime', '09:00');
+    sanitizeTimeField(sanitized, 'endTime', '10:00');
+  } else if (col === 'exceptions') {
+    sanitizeTimeField(sanitized, 'newStartTime');
+    sanitizeTimeField(sanitized, 'newEndTime');
+  } else if (col === 'attendanceRecords') {
+    sanitizeTimeField(sanitized, 'startTime');
+    sanitizeTimeField(sanitized, 'endTime');
+    sanitized.markedAt = toStrictIsoTimestamp(sanitized.markedAt, createdAt);
+    if (typeof sanitized.serverUpdatedAt === 'string') {
+      sanitized.serverUpdatedAt = toStrictIsoTimestamp(sanitized.serverUpdatedAt, updatedAt);
+    } else {
+      delete sanitized.serverUpdatedAt;
+    }
+    if (typeof sanitized.editCount === 'number' && Number.isFinite(sanitized.editCount)) {
+      sanitized.editCount = Math.max(0, Math.trunc(sanitized.editCount));
+    } else {
+      delete sanitized.editCount;
+    }
+    const baseRev =
+      typeof sanitized.baseRevision === 'number' && Number.isFinite(sanitized.baseRevision)
+        ? Math.max(0, Math.trunc(sanitized.baseRevision))
+        : localRev;
+    sanitized.baseRevision = baseRev;
+    sanitized.syncStatus = 'synced';
+    if (cloudMeta?.date) sanitized.date = cloudMeta.date;
+    if (cloudMeta?.slotId) sanitized.slotId = cloudMeta.slotId;
+    if ((!sanitized.semesterId || sanitized.semesterId === '') && cloudMeta?.semesterId) {
+      sanitized.semesterId = cloudMeta.semesterId;
+    }
+    if ((!sanitized.subjectId || sanitized.subjectId === '') && cloudMeta?.subjectId) {
+      sanitized.subjectId = cloudMeta.subjectId;
+    }
+  }
+
+  return filterAllowedFields(col, {
+    ...sanitized,
+    ...(col !== 'attendanceRecords' ? { id: docId } : {}),
+    createdAt,
+    updatedAt,
+    ownerUid: userId,
+    deviceId: resolvedDeviceId,
+    revision,
+    deletedAt: deletedIso ?? deleteField(),
+    ...(params.includeServerTimestamp !== false ? { cloudSyncedAt: serverTimestamp() } : {}),
+  });
+}
+
+function parseOutboxPayload(
+  item: SyncOutboxItem,
+  deviceId: string,
+  cloudMeta?: CloudDocMeta,
+): Record<string, unknown> {
   const now = item.clientUpdatedAt || new Date().toISOString();
   let parsed: Record<string, unknown> = {};
   if (item.payloadJson) {
@@ -124,28 +501,20 @@ function parseOutboxPayload(item: SyncOutboxItem, deviceId: string): Record<stri
     }
   }
 
-  const sanitized = stripUndefinedFields(parsed);
-  if ('lastSyncedRev' in sanitized) {
-    delete sanitized.lastSyncedRev;
-  }
-  const rev = typeof sanitized.revision === 'number' ? sanitized.revision : item.revision;
-  const isDelete = item.operation === 'delete';
-  return {
-    ...sanitized,
-    ownerUid: item.ownerUid,
-    deviceId: typeof sanitized.deviceId === 'string' && sanitized.deviceId ? sanitized.deviceId : deviceId,
-    revision: rev,
-    ...(item.collection === 'attendanceRecords'
-      ? { syncStatus: 'synced', baseRevision: rev }
-      : {}),
-    updatedAt: typeof sanitized.updatedAt === 'string' ? sanitized.updatedAt : now,
-    deletedAt: isDelete
-      ? typeof sanitized.deletedAt === 'string'
-        ? sanitized.deletedAt
-        : now
-      : deleteField(),
-    cloudSyncedAt: serverTimestamp(),
-  };
+  return normalizeCloudDocPayload({
+    collection: item.collection,
+    docId: item.docId,
+    userId: item.ownerUid,
+    rawPayload: {
+      ...parsed,
+      revision: typeof parsed.revision === 'number' ? parsed.revision : item.revision,
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : now,
+    },
+    deviceId,
+    cloudMeta,
+    isDelete: item.operation === 'delete',
+    includeServerTimestamp: item.collection !== 'attendanceRecords',
+  });
 }
 
 class TransactionConflictError extends Error {
@@ -172,51 +541,86 @@ async function commitAttendanceWithTransaction(params: {
   await runTransaction(params.db, async (txn) => {
     const snap = await txn.get(ref);
     effectiveRev = localRev;
-    if (snap.exists() && !params.forceOverwrite) {
-      const cloud = snap.data() as AttendanceRecord;
-      const cloudRev = typeof cloud.revision === 'number' ? cloud.revision : 1;
-      const sameDevice = Boolean(cloud.deviceId && cloud.deviceId === params.localDeviceId);
-      const bothSoftDeleted = Boolean(cloud.deletedAt) && Boolean(wirePayload.deletedAt);
-      const cloudChangedSinceSync = cloudRev > params.expectedLastSyncedRev;
-      const localChangedSinceSync = localRev > params.expectedLastSyncedRev;
+    let resolvedCreatedAt = wirePayload.createdAt;
+    let resolvedDate = wirePayload.date;
+    let resolvedSlotId = wirePayload.slotId;
+    let resolvedSemesterId = wirePayload.semesterId;
+    let resolvedSubjectId = wirePayload.subjectId;
 
-      if (bothSoftDeleted) {
-        effectiveRev = Math.max(localRev, cloudRev);
-      } else if (cloudChangedSinceSync && localChangedSinceSync && !sameDevice) {
-        const outcomeDiffers =
-          cloud.status !== wirePayload.status ||
-          Boolean(cloud.deletedAt) !== Boolean(wirePayload.deletedAt);
-        if (outcomeDiffers) {
-          throw new TransactionConflictError({ ...cloud, revision: cloudRev });
+    if (snap.exists()) {
+      const cloud = snap.data() as AttendanceRecord;
+      const cloudRev = typeof cloud.revision === 'number' ? Math.trunc(cloud.revision) : 1;
+      if (typeof cloud.createdAt === 'string' && cloud.createdAt) {
+        resolvedCreatedAt = cloud.createdAt;
+      }
+      if (typeof cloud.date === 'string' && cloud.date) {
+        resolvedDate = cloud.date;
+      }
+      if (typeof cloud.slotId === 'string' && cloud.slotId) {
+        resolvedSlotId = cloud.slotId;
+      }
+      if ((!resolvedSemesterId || resolvedSemesterId === '') && typeof cloud.semesterId === 'string') {
+        resolvedSemesterId = cloud.semesterId;
+      }
+      if ((!resolvedSubjectId || resolvedSubjectId === '') && typeof cloud.subjectId === 'string') {
+        resolvedSubjectId = cloud.subjectId;
+      }
+
+      if (!params.forceOverwrite) {
+        const sameDevice = Boolean(cloud.deviceId && cloud.deviceId === params.localDeviceId);
+        const bothSoftDeleted = Boolean(cloud.deletedAt) && Boolean(wirePayload.deletedAt);
+        const cloudChangedSinceSync = cloudRev > params.expectedLastSyncedRev;
+        const localChangedSinceSync = localRev > params.expectedLastSyncedRev;
+
+        if (bothSoftDeleted) {
+          effectiveRev = Math.max(localRev, cloudRev);
+        } else if (cloudChangedSinceSync && localChangedSinceSync && !sameDevice) {
+          const outcomeDiffers =
+            cloud.status !== wirePayload.status ||
+            Boolean(cloud.deletedAt) !== Boolean(wirePayload.deletedAt);
+          if (outcomeDiffers) {
+            throw new TransactionConflictError({ ...cloud, revision: cloudRev });
+          }
+          effectiveRev = Math.max(localRev, cloudRev);
+        } else if (sameDevice && cloudRev >= localRev) {
+          effectiveRev =
+            cloudRev === localRev &&
+            cloud.status === wirePayload.status &&
+            Boolean(cloud.deletedAt) === Boolean(wirePayload.deletedAt)
+              ? cloudRev
+              : cloudRev + 1;
+        } else if (cloudRev > effectiveRev) {
+          effectiveRev = cloudRev;
         }
-        effectiveRev = Math.max(localRev, cloudRev);
-      } else if (sameDevice && cloudRev >= localRev) {
-        effectiveRev =
-          cloudRev === localRev &&
-          cloud.status === wirePayload.status &&
-          Boolean(cloud.deletedAt) === Boolean(wirePayload.deletedAt)
-            ? cloudRev
-            : cloudRev + 1;
+      } else {
+        effectiveRev = Math.max(localRev, cloudRev + 1);
       }
     }
-    if (snap.exists() && params.forceOverwrite) {
-      const cloud = snap.data() as AttendanceRecord;
-      const cloudRev = typeof cloud.revision === 'number' ? cloud.revision : 1;
-      effectiveRev = Math.max(localRev, cloudRev + 1);
-    }
 
-    txn.set(
-      ref,
-      {
+    const txnPayload = normalizeCloudDocPayload({
+      collection: 'attendanceRecords',
+      docId: params.recordKey,
+      userId: params.userId,
+      rawPayload: {
         ...wirePayload,
-        ownerUid: params.userId,
+        createdAt: resolvedCreatedAt,
+        date: resolvedDate,
+        slotId: resolvedSlotId,
+        semesterId: resolvedSemesterId,
+        subjectId: resolvedSubjectId,
         revision: effectiveRev,
         baseRevision: effectiveRev,
-        syncStatus: 'synced',
-        cloudSyncedAt: serverTimestamp(),
       },
-      { merge: true },
-    );
+      deviceId:
+        typeof wirePayload.deviceId === 'string' && wirePayload.deviceId
+          ? wirePayload.deviceId
+          : params.localDeviceId,
+      includeServerTimestamp: true,
+    });
+    txnPayload.revision = effectiveRev;
+    txnPayload.baseRevision = effectiveRev;
+
+    txn.set(ref, txnPayload, { merge: true });
   });
 
   lastLocalCloudWriteAtMs = Date.now();
@@ -266,19 +670,43 @@ export async function flushOutboxToFirestore(
     }));
 
     await markOutboxItemsInFlight(userId, opIds);
-    const batch = writeBatch(db);
-
-    for (const item of chunk) {
-      const ref = resolveDocRef(db, userId, item.collection, item.docId);
-      const data = parseOutboxPayload(item, deviceId);
-      batch.set(ref, data, { merge: true });
-    }
 
     try {
-      await batch.commit();
-      lastLocalCloudWriteAtMs = Date.now();
+      const existingSnaps = await Promise.all(
+        chunk.map((item) => getDoc(resolveDocRef(db, userId, item.collection, item.docId))),
+      );
+      const batch = writeBatch(db);
+      let writtenCount = 0;
+
+      for (let idx = 0; idx < chunk.length; idx++) {
+        const item = chunk[idx];
+        const ref = resolveDocRef(db, userId, item.collection, item.docId);
+        const snap = existingSnaps[idx];
+        if (snap?.exists()) {
+          const rawCloud = snap.data() as Record<string, unknown>;
+          const cloudUpdatedAt =
+            typeof rawCloud.updatedAt === 'string' ? rawCloud.updatedAt : undefined;
+          // Prevent stale queued writes from overwriting strictly newer cloud data.
+          if (cloudUpdatedAt && compareIsoTimestamps(cloudUpdatedAt, item.clientUpdatedAt) > 0) {
+            continue;
+          }
+          const cloudMeta = extractCloudDocMeta(rawCloud);
+          const data = parseOutboxPayload(item, deviceId, cloudMeta);
+          batch.set(ref, data, { merge: true });
+          writtenCount += 1;
+        } else {
+          const data = parseOutboxPayload(item, deviceId, undefined);
+          batch.set(ref, data, { merge: true });
+          writtenCount += 1;
+        }
+      }
+
+      if (writtenCount > 0) {
+        await batch.commit();
+        lastLocalCloudWriteAtMs = Date.now();
+        pushed += writtenCount;
+      }
       await markOutboxItemsCompleted(userId, refs);
-      pushed += chunk.length;
     } catch (err) {
       const classified = classifyFirestoreSyncError(err);
       const maxAttemptsSeen = chunk.reduce((m, item) => Math.max(m, item.attempts), 0);
@@ -394,14 +822,46 @@ export async function flushOutboxToFirestore(
   return pushed;
 }
 
-function extractDocs<T>(docs: readonly { data: () => DocumentData }[]): T[] {
+function stripTransportFields<T>(raw: Record<string, unknown>): T {
+  const {
+    ownerUid: _ownerUid,
+    cloudSyncedAt: _cloudSyncedAt,
+    deletedAt,
+    ...rest
+  } = raw;
+  if (deletedAt === null || deletedAt === undefined) {
+    return rest as T;
+  }
+  return { ...rest, deletedAt } as T;
+}
+
+function stripDomainSyncMeta<T>(raw: Record<string, unknown>): T {
+  const {
+    deviceId: _deviceId,
+    revision: _revision,
+    ...withoutRev
+  } = stripTransportFields<Record<string, unknown>>(raw);
+  return withoutRev as T;
+}
+
+function extractDocs<T>(
+  docs: readonly { id: string; data: () => DocumentData }[],
+  collectionName: SyncCollectionName,
+  cloudMetaMap: Map<string, CloudDocMeta>,
+  keepRevisionMeta = false,
+): T[] {
   return docs.map((d) => {
     const raw = d.data() as Record<string, unknown>;
-    if (raw.deletedAt === null) {
-      const { deletedAt: _ignored, ...rest } = raw;
-      return rest as T;
-    }
-    return raw as T;
+    const docKey =
+      collectionName === 'attendanceRecords' &&
+      typeof raw.date === 'string' &&
+      typeof raw.slotId === 'string'
+        ? `${raw.date}__${raw.slotId}`
+        : d.id;
+    cloudMetaMap.set(cloudMetaKey(collectionName, docKey), extractCloudDocMeta(raw));
+    return keepRevisionMeta
+      ? stripTransportFields<T>(raw)
+      : stripDomainSyncMeta<T>(raw);
   });
 }
 
@@ -422,16 +882,21 @@ async function fetchRemoteSnapshot(
   userId: string,
   localBaseline: AppPersistedState,
   lastSyncedAt: string | null,
-): Promise<RemoteCloudSnapshot> {
-  const fetchCollection = async <T>(name: SyncCollectionName): Promise<T[]> => {
+): Promise<{ snapshot: RemoteCloudSnapshot; cloudMetaMap: Map<string, CloudDocMeta> }> {
+  const cloudMetaMap = new Map<string, CloudDocMeta>();
+
+  const fetchCollection = async <T>(
+    name: SyncCollectionName,
+    keepRevisionMeta = false,
+  ): Promise<T[]> => {
     const colRef = collection(db, 'users', userId, name);
     if (!lastSyncedAt) {
       const snap = await getDocs(colRef);
-      return extractDocs<T>(snap.docs);
+      return extractDocs<T>(snap.docs, name, cloudMetaMap, keepRevisionMeta);
     }
     const deltaQ = query(colRef, where('updatedAt', '>', lastSyncedAt));
     const snap = await getDocs(deltaQ);
-    return extractDocs<T>(snap.docs);
+    return extractDocs<T>(snap.docs, name, cloudMetaMap, keepRevisionMeta);
   };
 
   const [
@@ -446,41 +911,55 @@ async function fetchRemoteSnapshot(
   ] = await Promise.all([
     getDoc(doc(db, 'users', userId, 'meta', 'profile')),
     getDoc(doc(db, 'users', userId, 'meta', 'settings')),
-    fetchCollection<Semester>('semesters'),
-    fetchCollection<Subject>('subjects'),
-    fetchCollection<TimetableSlot>('timetableSlots'),
-    fetchCollection<AttendanceRecord>('attendanceRecords'),
-    fetchCollection<AcademicHoliday>('holidays'),
-    fetchCollection<TimetableException>('exceptions'),
+    fetchCollection<Semester>('semesters', true),
+    fetchCollection<Subject>('subjects', true),
+    fetchCollection<TimetableSlot>('timetableSlots', true),
+    fetchCollection<AttendanceRecord>('attendanceRecords', true),
+    fetchCollection<AcademicHoliday>('holidays', true),
+    fetchCollection<TimetableException>('exceptions', true),
   ]);
 
-  if (!lastSyncedAt) {
-    return {
-      profile: profileSnap.exists() ? (profileSnap.data() as StudentProfile) : null,
-      settings: settingsSnap.exists() ? (settingsSnap.data() as AppSettings) : null,
-      semesters: semestersDelta,
-      subjects: subjectsDelta,
-      slots: slotsDelta,
-      attendanceRecords: attendanceDelta,
-      holidays: holidaysDelta,
-      exceptions: exceptionsDelta,
-    };
+  let remoteProfile: StudentProfile | null = null;
+  if (profileSnap.exists()) {
+    const rawProfile = profileSnap.data() as Record<string, unknown>;
+    cloudMetaMap.set(cloudMetaKey('profile', 'profile'), extractCloudDocMeta(rawProfile));
+    remoteProfile = stripTransportFields<StudentProfile>(rawProfile);
   }
 
-  return {
-    profile: profileSnap.exists() ? (profileSnap.data() as StudentProfile) : localBaseline.profile,
-    settings: settingsSnap.exists() ? (settingsSnap.data() as AppSettings) : localBaseline.settings,
-    semesters: mergeDeltaList(localBaseline.semesters, semestersDelta, (s) => s.id),
-    subjects: mergeDeltaList(localBaseline.subjects, subjectsDelta, (s) => s.id),
-    slots: mergeDeltaList(localBaseline.slots, slotsDelta, (s) => s.id),
-    attendanceRecords: mergeDeltaList(
-      localBaseline.attendanceRecords,
-      attendanceDelta,
-      (r) => getAttendanceDedupKey(r.date, r.slotId),
-    ),
-    holidays: mergeDeltaList(localBaseline.holidays, holidaysDelta, (h) => h.id),
-    exceptions: mergeDeltaList(localBaseline.exceptions, exceptionsDelta, (e) => e.id),
-  };
+  let remoteSettings: AppSettings | null = null;
+  if (settingsSnap.exists()) {
+    const rawSettings = settingsSnap.data() as Record<string, unknown>;
+    cloudMetaMap.set(cloudMetaKey('settings', 'settings'), extractCloudDocMeta(rawSettings));
+    remoteSettings = stripTransportFields<AppSettings>(rawSettings);
+  }
+
+  const snapshot: RemoteCloudSnapshot = !lastSyncedAt
+    ? {
+        profile: remoteProfile,
+        settings: remoteSettings,
+        semesters: semestersDelta,
+        subjects: subjectsDelta,
+        slots: slotsDelta,
+        attendanceRecords: attendanceDelta,
+        holidays: holidaysDelta,
+        exceptions: exceptionsDelta,
+      }
+    : {
+        profile: remoteProfile ?? localBaseline.profile,
+        settings: remoteSettings ?? localBaseline.settings,
+        semesters: mergeDeltaList(localBaseline.semesters, semestersDelta, (s) => s.id),
+        subjects: mergeDeltaList(localBaseline.subjects, subjectsDelta, (s) => s.id),
+        slots: mergeDeltaList(localBaseline.slots, slotsDelta, (s) => s.id),
+        attendanceRecords: mergeDeltaList(
+          localBaseline.attendanceRecords,
+          attendanceDelta,
+          (r) => getAttendanceDedupKey(r.date, r.slotId),
+        ),
+        holidays: mergeDeltaList(localBaseline.holidays, holidaysDelta, (h) => h.id),
+        exceptions: mergeDeltaList(localBaseline.exceptions, exceptionsDelta, (e) => e.id),
+      };
+
+  return { snapshot, cloudMetaMap };
 }
 
 interface PendingPushItem {
@@ -494,45 +973,141 @@ async function pushDirtyReconciledItems(
   userId: string,
   items: readonly PendingPushItem[],
   deviceId: string,
-): Promise<{ pushedCount: number; transactionConflicts: RecordConflictItem[] }> {
+  cloudMetaMap: Map<string, CloudDocMeta>,
+  outboxByKey: ReadonlyMap<string, SyncOutboxItem>,
+  includeExhausted = false,
+): Promise<{
+  pushedCount: number;
+  transactionConflicts: RecordConflictItem[];
+  skippedPermanentError?: string;
+}> {
   if (items.length === 0) return { pushedCount: 0, transactionConflicts: [] };
+
+  const nowISO = new Date().toISOString();
+  let skippedPermanentError: string | undefined;
+  const runnableItems = items.filter((item) => {
+    const existing = outboxByKey.get(`${item.collection}:${item.docId}`);
+    if (!existing || includeExhausted) return true;
+    if (
+      existing.status === 'failed_permanent' ||
+      existing.attempts >= MAX_OUTBOX_AUTO_ATTEMPTS
+    ) {
+      skippedPermanentError =
+        skippedPermanentError ??
+        existing.lastError ??
+        'Cloud rejected write (permission-denied). Check your sign-in session, Firestore rules, and document schema; local data remains safe.';
+      return false;
+    }
+    if (existing.nextRetryAt && existing.nextRetryAt > nowISO) {
+      return false;
+    }
+    return true;
+  });
+
+  if (runnableItems.length === 0) {
+    return { pushedCount: 0, transactionConflicts: [], skippedPermanentError };
+  }
 
   let total = 0;
   const transactionConflicts: RecordConflictItem[] = [];
-  const attItems = items.filter((item) => item.collection === 'attendanceRecords');
-  const batchItems = items.filter((item) => item.collection !== 'attendanceRecords');
+  const attItems = runnableItems.filter((item) => item.collection === 'attendanceRecords');
+  const batchItems = runnableItems.filter((item) => item.collection !== 'attendanceRecords');
+
+  const toOutboxFailureEntry = (item: PendingPushItem) => ({
+    collection: item.collection,
+    docId: item.docId,
+    operation: (typeof item.payload.deletedAt === 'string' ? 'delete' : 'upsert') as
+      | 'upsert'
+      | 'delete',
+    payload: item.payload,
+    clientUpdatedAt:
+      typeof item.payload.updatedAt === 'string' ? item.payload.updatedAt : nowISO,
+    revision:
+      typeof item.payload.revision === 'number' && Number.isFinite(item.payload.revision)
+        ? Math.max(1, Math.trunc(item.payload.revision))
+        : 1,
+  });
+
+  const missingMetaItems = batchItems.filter(
+    (item) => !cloudMetaMap.has(cloudMetaKey(item.collection, item.docId)),
+  );
+  if (missingMetaItems.length > 0) {
+    const fetchedSnaps = await Promise.all(
+      missingMetaItems.map((item) =>
+        getDoc(resolveDocRef(db, userId, item.collection, item.docId)),
+      ),
+    );
+    for (let idx = 0; idx < missingMetaItems.length; idx++) {
+      const item = missingMetaItems[idx];
+      const snap = fetchedSnaps[idx];
+      if (snap?.exists()) {
+        cloudMetaMap.set(
+          cloudMetaKey(item.collection, item.docId),
+          extractCloudDocMeta(snap.data() as Record<string, unknown>),
+        );
+      }
+    }
+  }
 
   for (let i = 0; i < batchItems.length; i += BATCH_LIMIT) {
     const chunk = batchItems.slice(i, i + BATCH_LIMIT);
     const batch = writeBatch(db);
     for (const item of chunk) {
       const ref = resolveDocRef(db, userId, item.collection, item.docId);
-      const sanitized = stripUndefinedFields(item.payload);
-      batch.set(
-        ref,
-        {
-          ...sanitized,
-          ownerUid: userId,
-          deviceId:
-            typeof sanitized.deviceId === 'string' && sanitized.deviceId
-              ? sanitized.deviceId
-              : deviceId,
-          revision:
-            typeof sanitized.revision === 'number' && sanitized.revision >= 1
-              ? sanitized.revision
-              : 1,
-          deletedAt:
-            typeof sanitized.deletedAt === 'string'
-              ? sanitized.deletedAt
-              : deleteField(),
-          cloudSyncedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
+      const cloudMeta = cloudMetaMap.get(cloudMetaKey(item.collection, item.docId));
+      const wirePayload = normalizeCloudDocPayload({
+        collection: item.collection,
+        docId: item.docId,
+        userId,
+        rawPayload: item.payload,
+        deviceId,
+        cloudMeta,
+        isDelete: typeof item.payload.deletedAt === 'string',
+        includeServerTimestamp: true,
+      });
+      batch.set(ref, wirePayload, { merge: true });
     }
-    await batch.commit();
-    lastLocalCloudWriteAtMs = Date.now();
-    total += chunk.length;
+    try {
+      await batch.commit();
+      lastLocalCloudWriteAtMs = Date.now();
+      const clearedRefs: OutboxCommitRef[] = [];
+      for (const item of chunk) {
+        const existing = outboxByKey.get(`${item.collection}:${item.docId}`);
+        if (existing) {
+          clearedRefs.push({
+            opId: existing.opId,
+            clientUpdatedAt: existing.clientUpdatedAt,
+            revision: existing.revision,
+            collection: existing.collection,
+            docId: existing.docId,
+          });
+        }
+      }
+      if (clearedRefs.length > 0) {
+        await markOutboxItemsCompleted(userId, clearedRefs);
+      }
+      total += chunk.length;
+    } catch (err) {
+      const classified = classifyFirestoreSyncError(err);
+      const maxAttempts = chunk.reduce((m, item) => {
+        const prev = outboxByKey.get(`${item.collection}:${item.docId}`);
+        return Math.max(m, prev?.attempts ?? 0);
+      }, 0);
+      const backoffMs = computeBackoffDelayMs(maxAttempts + 1);
+      await upsertOutboxFailures(
+        userId,
+        chunk.map(toOutboxFailureEntry),
+        {
+          errorMessage: classified.message,
+          permanent: classified.kind === 'permanent',
+          nextRetryAt:
+            classified.kind === 'permanent'
+              ? null
+              : new Date(Date.now() + backoffMs).toISOString(),
+        },
+      );
+      throw err;
+    }
   }
 
   for (const item of attItems) {
@@ -571,6 +1146,18 @@ async function pushDirtyReconciledItems(
           localDeviceId: deviceId,
         }),
       );
+      const existingAttOutbox = outboxByKey.get(`${item.collection}:${item.docId}`);
+      if (existingAttOutbox) {
+        await markOutboxItemsCompleted(userId, [
+          {
+            opId: existingAttOutbox.opId,
+            clientUpdatedAt: existingAttOutbox.clientUpdatedAt,
+            revision: existingAttOutbox.revision,
+            collection: existingAttOutbox.collection,
+            docId: existingAttOutbox.docId,
+          },
+        ]);
+      }
       total += 1;
     } catch (err) {
       if (err instanceof TransactionConflictError) {
@@ -592,11 +1179,26 @@ async function pushDirtyReconciledItems(
         }
         continue;
       }
+      const classified = classifyFirestoreSyncError(err);
+      const prev = outboxByKey.get(`${item.collection}:${item.docId}`);
+      const backoffMs = computeBackoffDelayMs((prev?.attempts ?? 0) + 1);
+      await upsertOutboxFailures(
+        userId,
+        [toOutboxFailureEntry(item)],
+        {
+          errorMessage: classified.message,
+          permanent: classified.kind === 'permanent',
+          nextRetryAt:
+            classified.kind === 'permanent'
+              ? null
+              : new Date(Date.now() + backoffMs).toISOString(),
+        },
+      );
       throw err;
     }
   }
 
-  return { pushedCount: total, transactionConflicts };
+  return { pushedCount: total, transactionConflicts, skippedPermanentError };
 }
 
 async function runFullSyncInternal(
@@ -625,8 +1227,11 @@ async function runFullSyncInternal(
     ]);
 
   let remote: RemoteCloudSnapshot;
+  let cloudMetaMap: Map<string, CloudDocMeta>;
   try {
-    remote = await fetchRemoteSnapshot(db, userId, local, lastSyncedAt);
+    const fetched = await fetchRemoteSnapshot(db, userId, local, lastSyncedAt);
+    remote = fetched.snapshot;
+    cloudMetaMap = fetched.cloudMetaMap;
   } catch (err) {
     const classified = classifyFirestoreSyncError(err);
     if (classified.kind === 'auth') {
@@ -702,18 +1307,39 @@ async function runFullSyncInternal(
     });
   }
 
+  const outboxByKey = new Map(
+    pendingOutbox.map((item) => [`${item.collection}:${item.docId}`, item]),
+  );
+
   let pushedDirty = 0;
   let txnConflicts: RecordConflictItem[] = [];
+  activeCloudWritesCount += 1;
   try {
-    const pushRes = await pushDirtyReconciledItems(db, userId, dirtyItems, deviceId);
+    const pushRes = await pushDirtyReconciledItems(
+      db,
+      userId,
+      dirtyItems,
+      deviceId,
+      cloudMetaMap,
+      outboxByKey,
+      options.includeExhausted,
+    );
     pushedDirty = pushRes.pushedCount;
     txnConflicts = pushRes.transactionConflicts;
+    if (pushRes.skippedPermanentError) {
+      throw new Error(pushRes.skippedPermanentError);
+    }
   } catch (err) {
     const classified = classifyFirestoreSyncError(err);
     if (classified.kind === 'auth') {
       throw new SyncAuthRequiredError(classified.message);
     }
     throw new Error(classified.message);
+  } finally {
+    activeCloudWritesCount = Math.max(0, activeCloudWritesCount - 1);
+    if (dirtyItems.length > 0) {
+      lastLocalCloudWriteAtMs = Date.now();
+    }
   }
 
   const conflictedTxnKeys = new Set(txnConflicts.map((c) => c.recordKey));
@@ -927,19 +1553,28 @@ export function subscribeToUserCloudUpdates(
 
   const makeHandler =
     (collectionKey: string) =>
-    (snapshot: { metadata?: { hasPendingWrites?: boolean } }) => {
+    (snapshot: {
+      metadata?: { hasPendingWrites?: boolean; fromCache?: boolean };
+      docChanges?: () => unknown[];
+    }) => {
       if (!settledCollections.has(collectionKey)) {
         settledCollections.add(collectionKey);
         return;
       }
       if (snapshot.metadata?.hasPendingWrites) return;
-      if (Date.now() - lastLocalCloudWriteAtMs < 1500) return;
+      if (activeSyncPromise !== null || activeCloudWritesCount > 0) return;
+      if (Date.now() - lastLocalCloudWriteAtMs < LOCAL_ECHO_SUPPRESSION_MS) return;
+      if (typeof snapshot.docChanges === 'function' && snapshot.docChanges().length === 0) {
+        return;
+      }
 
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
+        if (activeSyncPromise !== null || activeCloudWritesCount > 0) return;
+        if (Date.now() - lastLocalCloudWriteAtMs < LOCAL_ECHO_SUPPRESSION_MS) return;
         onRemoteSignal();
-      }, 600);
+      }, 800);
     };
 
   const unsubs: Unsubscribe[] = [

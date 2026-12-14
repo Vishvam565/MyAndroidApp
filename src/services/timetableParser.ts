@@ -17,7 +17,12 @@ const TIME_RANGE_REGEX =
 
 const SUBJECT_CODE_REGEX = /\b([A-Z]{2,5}[-\s]?\d{2,4}[A-Z]?|\d{2}[A-Z]{2,4}\d{2,4})\b/;
 const DIVISION_REGEX = /\b(?:div(?:ision)?)\s*[-:.]?\s*([A-Z0-9]{1,6})\b/i;
-const BATCH_REGEX = /\b(?:batch)\s*[-:.]?\s*([A-Z0-9]{1,6})\b|\b([A-Z]\d)\b/i;
+const BATCH_LIST_PATTERN =
+  '(?:\\d{1,2}[A-Z]-?\\d{1,2}|[A-Z]-?\\d{1,2})(?:\\s*[,/&+]\\s*(?:\\d{1,2}[A-Z]-?\\d{1,2}|[A-Z]-?\\d{1,2}))*';
+const BATCH_REGEX = new RegExp(
+  `\\b(?:batch)\\s*[-:.]?\\s*([A-Z0-9-]{1,8}(?:\\s*[,/&+]\\s*[A-Z0-9-]{1,8})*)\\b|\\b(${BATCH_LIST_PATTERN})\\b`,
+  'i',
+);
 const ROOM_REGEX =
   /\b(?:room|rm|lh|cr|lab|hall)\s*[-:.]?\s*([A-Z0-9-]{1,10})\b|\b([A-Z]{1,3}-\d{2,4})\b/i;
 
@@ -85,7 +90,7 @@ export function detectTimeRange(text: string): ParsedTimeRange | null {
 }
 
 export function detectSessionType(text: string): DetectedSessionType {
-  if (/\b(practical|lab|pr|workshop)\b/i.test(text)) return 'practical';
+  if (/\b(?:practical|lab\d*|pr|workshop)\b|\(\s*(?:p|pr|lab)\s*\)/i.test(text)) return 'practical';
   if (/\b(tutorial|tut)\b/i.test(text)) return 'tutorial';
   if (/\b(theory|lecture|lec|th)\b/i.test(text)) return 'theory';
   return 'unknown';
@@ -95,11 +100,21 @@ export function detectDivisionAndBatch(text: string): {
   division: string | null;
   batch: string | null;
 } {
-  const divMatch = DIVISION_REGEX.exec(text);
-  const batchMatch = BATCH_REGEX.exec(text);
+  const sanitized = text
+    .replace(TIME_RANGE_REGEX, ' ')
+    .replace(ROOM_REGEX, ' ')
+    .replace(SUBJECT_CODE_REGEX, ' ');
+  const divMatch = DIVISION_REGEX.exec(sanitized);
+  const batchMatch = BATCH_REGEX.exec(sanitized);
   const division = divMatch?.[1] ? divMatch[1].toUpperCase() : null;
   const rawBatch = batchMatch?.[1] ?? batchMatch?.[2] ?? null;
-  const batch = rawBatch ? rawBatch.toUpperCase() : null;
+  const batch = rawBatch
+    ? rawBatch
+        .split(/\s*[,/&+]\s*/)
+        .map((token) => token.trim().replace(/-/g, '').toUpperCase())
+        .filter(Boolean)
+        .join('/')
+    : null;
   return { division, batch };
 }
 
@@ -152,9 +167,14 @@ function buildRecord(params: {
 }): ParsedTimetableRecord {
   const warnings: string[] = [];
   const { subjectCode, subjectName } = detectSubjectCodeAndName(params.rawText);
-  const detectedType = detectSessionType(params.rawText);
-  const sessionType: DetectedSessionType = detectedType === 'unknown' ? 'theory' : detectedType;
   const { division, batch } = detectDivisionAndBatch(params.rawText);
+  const detectedType = detectSessionType(params.rawText);
+  const sessionType: DetectedSessionType =
+    detectedType !== 'unknown'
+      ? detectedType
+      : batch
+        ? 'practical'
+        : 'theory';
   const room = detectRoom(params.rawText);
 
   if (!params.day) warnings.push('Day of week missing; please select.');

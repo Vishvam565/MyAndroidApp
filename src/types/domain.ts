@@ -38,6 +38,7 @@ export interface StudentProfile {
   onboardingCompleted: boolean;
   createdAt: ISOTimestamp;
   updatedAt: ISOTimestamp;
+  revision?: number;
 }
 
 export interface Semester {
@@ -48,6 +49,7 @@ export interface Semester {
   isActive: boolean;
   createdAt: ISOTimestamp;
   updatedAt: ISOTimestamp;
+  revision?: number;
   deletedAt?: ISOTimestamp;
 }
 
@@ -62,6 +64,7 @@ export interface Subject {
   instructor?: string;
   createdAt: ISOTimestamp;
   updatedAt: ISOTimestamp;
+  revision?: number;
   deletedAt?: ISOTimestamp;
 }
 
@@ -80,6 +83,7 @@ export interface TimetableSlot {
   isVerified?: boolean;
   createdAt: ISOTimestamp;
   updatedAt: ISOTimestamp;
+  revision?: number;
   deletedAt?: ISOTimestamp;
 }
 
@@ -139,6 +143,7 @@ export interface TimetableException {
   reason?: string;
   createdAt: ISOTimestamp;
   updatedAt: ISOTimestamp;
+  revision?: number;
   deletedAt?: ISOTimestamp;
 }
 
@@ -168,6 +173,7 @@ export interface AppSettings {
   splitTheoryPractical: boolean;
   lowAttendanceAlerts: boolean;
   updatedAt?: ISOTimestamp;
+  revision?: number;
 }
 
 export interface AppPersistedState {
@@ -258,4 +264,39 @@ export interface AttendanceBackupPayload {
   createdAt: ISOTimestamp;
   data: Omit<AppPersistedState, "version" | "settings">;
   settings: AppSettings & { defaultTargetPercentage: number };
+}
+
+export type NotificationCategory =
+  | "attendance"
+  | "timetable"
+  | "practical"
+  | "reminders"
+  | "sync"
+  | "security"
+  | "updates"
+  | "system";
+
+export type NotificationPriority = "low" | "normal" | "high";
+
+export interface AppNotification {
+  id: string;
+  userId: string;
+  title: string;
+  message: string;
+  category: NotificationCategory;
+  timestamp: ISOTimestamp;
+  isRead: boolean;
+  actionRoute?: string;
+  relatedSubjectId?: string;
+  relatedDate?: ISODateString;
+  priority: NotificationPriority;
+}
+
+export interface NotificationPreferences {
+  attendanceReminders: boolean;
+  timetableReminders: boolean;
+  practicalReminders: boolean;
+  attendanceWarnings: boolean;
+  syncNotifications: boolean;
+  appAnnouncements: boolean;
 }

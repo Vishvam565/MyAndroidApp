@@ -227,6 +227,37 @@ export default function TimetableImportScreen() {
                       />
                     </View>
 
+                    {rec.sessionType === 'practical' || rec.batch ? (
+                      <View style={styles.twoCol}>
+                        <TextInput
+                          value={rec.batch ?? ''}
+                          onChangeText={(v) =>
+                            updateRecord(rec.id, { batch: v.trim() ? v.toUpperCase() : null })
+                          }
+                          placeholder="Batch (e.g. P1 or 4P1)"
+                          placeholderTextColor={p.textMuted}
+                          autoCapitalize="characters"
+                          style={[
+                            styles.input,
+                            { flex: 1, backgroundColor: p.cardMuted, borderColor: p.border, color: p.text },
+                          ]}
+                        />
+                        <TextInput
+                          value={rec.division ?? ''}
+                          onChangeText={(v) =>
+                            updateRecord(rec.id, { division: v.trim() ? v.toUpperCase() : null })
+                          }
+                          placeholder="Division (e.g. P)"
+                          placeholderTextColor={p.textMuted}
+                          autoCapitalize="characters"
+                          style={[
+                            styles.input,
+                            { flex: 0.9, backgroundColor: p.cardMuted, borderColor: p.border, color: p.text },
+                          ]}
+                        />
+                      </View>
+                    ) : null}
+
                     <View style={styles.chipRow}>
                       {(['theory', 'practical', 'tutorial'] as DetectedSessionType[]).map((st) => (
                         <Chip

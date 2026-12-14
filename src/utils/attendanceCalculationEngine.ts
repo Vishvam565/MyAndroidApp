@@ -13,6 +13,7 @@ import type {
 import { parseISODateLocal, shiftISODate, getCurrentDayOfWeek } from "@/utils/date";
 import { getApplicableHolidayForDate } from "@/utils/holidayEngine";
 import {
+  normalizeSlotType,
   slotMatchesCohortFilter,
   type ScheduleFilterOptions,
 } from "@/utils/scheduleEngine";
@@ -74,7 +75,7 @@ export interface OverallAttendanceReport {
 export function isPracticalSession(
   session: Pick<AttendanceEngineSession, "slotType">,
 ): boolean {
-  return session.slotType === "lab";
+  return normalizeSlotType(session.slotType) === "lab";
 }
 
 export function filterEngineSessions(
@@ -385,7 +386,7 @@ export function buildEngineSessionsFromSchedule(params: {
       subjectName: rec.subjectName ?? subject?.name,
       date: rec.date,
       status: recordHoliday ? "CANCELLED" : rec.status,
-      slotType: rec.slotType ?? slot?.slotType ?? "lecture",
+      slotType: normalizeSlotType(rec.slotType ?? slot?.slotType),
       targetPercentage: subject?.targetPercentage,
     });
   }
@@ -489,7 +490,7 @@ export function buildEngineSessionsFromSchedule(params: {
           subjectName: subject?.name ?? "Scheduled Session",
           date: dateISO,
           status: "NOT_MARKED",
-          slotType: exception?.slotType ?? slot.slotType ?? "lecture",
+          slotType: normalizeSlotType(exception?.slotType ?? slot.slotType),
           targetPercentage: subject?.targetPercentage,
         });
       }
@@ -519,7 +520,7 @@ export function buildEngineSessionsFromSchedule(params: {
           subjectName: subject?.name ?? extra.reason ?? "Extra Class",
           date: dateISO,
           status: "NOT_MARKED",
-          slotType: extra.slotType ?? "lecture",
+          slotType: normalizeSlotType(extra.slotType),
           targetPercentage: subject?.targetPercentage,
         });
       }

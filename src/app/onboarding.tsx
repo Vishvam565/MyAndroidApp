@@ -55,7 +55,7 @@ export default function OnboardingScreen() {
   const [target, setTarget] = useState(DEFAULT_ATTENDANCE_TARGET);
   const [errors, setErrors] = useState<ProfileFieldErrors>({});
 
-  const handleSubmitProfile = (openImportAfter: boolean) => {
+  const handleSubmitProfile = () => {
     const result = validateStudentProfileInput({
       studentName,
       collegeName,
@@ -74,12 +74,7 @@ export default function OnboardingScreen() {
 
     setErrors({});
     saveProfile(result.normalized, true);
-
-    if (openImportAfter) {
-      router.replace("/timetable-import");
-    } else {
-      router.replace("/");
-    }
+    router.replace("/");
   };
 
   return (
@@ -287,15 +282,9 @@ export default function OnboardingScreen() {
 
               <View style={styles.btnStack}>
                 <ActionButton
-                  title="Save & Parse Timetable"
-                  icon="arrow-forward"
-                  onPress={() => handleSubmitProfile(true)}
-                />
-                <ActionButton
                   title="Save & Go to Dashboard"
                   icon="checkmark-circle"
-                  variant="secondary"
-                  onPress={() => handleSubmitProfile(false)}
+                  onPress={handleSubmitProfile}
                 />
               </View>
             </View>

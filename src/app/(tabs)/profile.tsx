@@ -45,8 +45,11 @@ export default function ProfileScreen() {
     conflicts,
     conflictBackups,
     isFirebaseAvailable,
+    notificationPreferences,
     saveProfile,
     updateSettings,
+    updateNotificationPreferences,
+    emitNotification,
     restoreState,
     resetAllData,
     signOutCloud,
@@ -123,7 +126,25 @@ export default function ProfileScreen() {
         title: "AttendanceOS Backup JSON",
         message: JSON.stringify(payload, null, 2),
       });
+      emitNotification({
+        id: `sync-backup-export-${new Date().toISOString().slice(0, 10)}`,
+        title: "Backup Exported",
+        message: "AttendanceOS JSON backup was shared/exported safely.",
+        category: "sync",
+        actionRoute: "/(tabs)/profile",
+        priority: "low",
+        reNotifyIfChanged: true,
+      });
     } catch {
+      emitNotification({
+        id: `sync-backup-fail-${new Date().toISOString().slice(0, 10)}`,
+        title: "Backup Export Failed",
+        message: "Could not share backup JSON on this device.",
+        category: "sync",
+        actionRoute: "/(tabs)/profile",
+        priority: "normal",
+        reNotifyIfChanged: true,
+      });
       Alert.alert(
         "Export Failed",
         "Could not share backup JSON on this device.",
@@ -138,6 +159,15 @@ export default function ProfileScreen() {
       return;
     }
     restoreState(parsed.state);
+    emitNotification({
+      id: `sync-backup-restore-${new Date().toISOString().slice(0, 10)}`,
+      title: "Backup Restored",
+      message: "Your AttendanceOS subjects, timetable, and records were restored.",
+      category: "sync",
+      actionRoute: "/(tabs)/profile",
+      priority: "normal",
+      reNotifyIfChanged: true,
+    });
     setBackupText("");
     setRestoreModal(false);
     Alert.alert("Backup Restored", "Your AttendanceOS data has been restored.");
@@ -245,7 +275,11 @@ export default function ProfileScreen() {
             </Text>
             <Text style={[styles.prefSub, { color: p.textMuted }]}>
               {syncStatus.userId
-                ? `Cloud Firestore + offline cache${syncStatus.lastSyncedAt ? ` • Last synced ${new Date(syncStatus.lastSyncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
+                ? syncStatus.status === "error"
+                  ? "Cloud Firestore + offline cache • Sync failed — review details below"
+                  : syncStatus.status === "auth-required"
+                    ? "Cloud Firestore + offline cache • Sign in again to resume sync"
+                    : `Cloud Firestore + offline cache${syncStatus.lastSyncedAt ? ` • Last synced ${new Date(syncStatus.lastSyncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
                 : "Stored locally on this device. Sign in to sync securely with Cloud Firestore."}
             </Text>
           </View>
@@ -379,6 +413,82 @@ export default function ProfileScreen() {
             trackColor={{ false: p.border, true: p.primary }}
           />
         </View>
+      </Card>
+
+      {/* Notification Preferences */}
+      <SectionTitle title="Notification Preferences" />
+      <Card style={{ gap: 12 }}>
+        {(
+          [
+            {
+              key: "attendanceReminders",
+              title: "Attendance Reminders",
+              sub: "Alerts when theory classes are unmarked or updated",
+            },
+            {
+              key: "timetableReminders",
+              title: "Timetable Reminders",
+              sub: "Daily schedule readiness and timetable change updates",
+            },
+            {
+              key: "practicalReminders",
+              title: "Practical / Lab Reminders",
+              sub: "Upcoming practical alerts and unmarked lab reminders",
+            },
+            {
+              key: "attendanceWarnings",
+              title: "Attendance Warnings",
+              sub: "Alert when a subject falls below target or recovers",
+            },
+            {
+              key: "syncNotifications",
+              title: "Synchronization Notifications",
+              sub: "Offline status, cloud sync completions, and backup alerts",
+            },
+            {
+              key: "appAnnouncements",
+              title: "App Announcements",
+              sub: "System messages and AttendanceOS update notices",
+            },
+          ] as const
+        ).map((pref, idx) => (
+          <View
+            key={pref.key}
+            style={[
+              styles.switchRow,
+              idx > 0 && {
+                borderTopWidth: 1,
+                borderTopColor: p.border,
+                paddingTop: 12,
+              },
+            ]}
+          >
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={[styles.prefTitle, { color: p.text }]}>
+                {pref.title}
+              </Text>
+              <Text style={[styles.prefSub, { color: p.textMuted }]}>
+                {pref.sub}
+              </Text>
+            </View>
+            <Switch
+              value={notificationPreferences[pref.key]}
+              onValueChange={(v) => {
+                updateNotificationPreferences({ [pref.key]: v });
+                emitNotification({
+                  id: "sec-notif-prefs-updated",
+                  title: "Notification Preferences Updated",
+                  message: `${pref.title} turned ${v ? "on" : "off"}.`,
+                  category: "security",
+                  actionRoute: "/(tabs)/profile",
+                  priority: "low",
+                  reNotifyIfChanged: true,
+                });
+              }}
+              trackColor={{ false: p.border, true: p.primary }}
+            />
+          </View>
+        ))}
       </Card>
 
       {/* Backup & Data */}

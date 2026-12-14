@@ -12,6 +12,5 @@ export default defineConfig({
     include: ['src/**/*.test.ts'],
     pool: 'threads',
     maxWorkers: 1,
-    minWorkers: 1,
   },
 });

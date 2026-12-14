@@ -24,6 +24,10 @@ import { getStartupRedirect } from "@/utils/startupFlow";
 
 export { ErrorBoundary } from "expo-router";
 
+export const unstable_settings = {
+  anchor: "(tabs)",
+};
+
 void SplashScreen.preventAutoHideAsync();
 
 function RootNavigator() {
@@ -172,6 +176,10 @@ function RootNavigator() {
             <Stack.Screen
               name="subject/[id]"
               options={{ title: "Subject Details" }}
+            />
+            <Stack.Screen
+              name="notifications"
+              options={{ title: "Notifications" }}
             />
           </Stack>
         </View>

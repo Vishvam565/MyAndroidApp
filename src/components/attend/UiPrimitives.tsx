@@ -110,6 +110,7 @@ export function ActionButton({
   icon,
   disabled = false,
   style,
+  textStyle,
 }: {
   title: string;
   onPress: () => void;
@@ -117,6 +118,7 @@ export function ActionButton({
   icon?: keyof typeof Ionicons.glyphMap;
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
+  textStyle?: StyleProp<TextStyle>;
 }) {
   const p = useAppPalette();
   const bg =
@@ -171,8 +173,8 @@ export function ActionButton({
           style={styles.gradient}
         />
       ) : null}
-      {icon ? <Ionicons name={icon} size={17} color={fg} /> : null}
-      <Text style={[styles.buttonText, { color: fg }]}>{title}</Text>
+      {icon ? <Ionicons name={icon} size={17} color={fg} style={styles.buttonIcon} /> : null}
+      <Text style={[styles.buttonText, { color: fg }, textStyle]} numberOfLines={2}>{title}</Text>
     </Pressable>
   );
 }
@@ -305,15 +307,21 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
+    minHeight: 48,
     gap: 8,
     paddingVertical: 12,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     borderRadius: 999,
     overflow: "hidden",
+  },
+  buttonIcon: {
+    flexShrink: 0,
   },
   buttonText: {
     fontSize: 14,
     fontWeight: "700",
+    flexShrink: 1,
+    textAlign: "center",
   },
   chip: {
     paddingHorizontal: 12,

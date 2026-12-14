@@ -9,11 +9,8 @@ import {
   HolidayModal,
 } from '@/components/attend/HolidayModal';
 import {
-  Badge,
   Card,
   EmptyState,
-  ProgressBar,
-  SectionTitle,
 } from '@/components/attend/UiPrimitives';
 import { useAppPalette } from '@/constants/palette';
 import { useAttendance } from '@/context/AttendanceContext';
@@ -26,7 +23,6 @@ export default function AttendanceScreen() {
   const router = useRouter();
   const {
     state,
-    overallReport,
     markAttendance,
     previewHoliday,
     markHoliday,
@@ -133,64 +129,81 @@ export default function AttendanceScreen() {
       </Card>
 
       <View style={styles.dateActions}>
-        <View style={styles.dateActionGroup}>
+        <View style={styles.dateActionRow}>
           {selectedDateISO !== todayISO ? (
             <Pressable
               onPress={() => setSelectedDateISO(todayISO)}
-              style={[styles.smallChip, { backgroundColor: p.primarySoft }]}>
-              <Text style={[styles.smallChipText, { color: p.primary }]}>Jump to Today</Text>
+              style={[
+                styles.smallChip,
+                styles.dateActionBtn,
+                { backgroundColor: p.primarySoft, borderColor: p.border },
+              ]}>
+              <Text style={[styles.smallChipText, { color: p.primary }]} numberOfLines={1}>
+                Jump to Today
+              </Text>
             </Pressable>
           ) : null}
           <Pressable
             onPress={() => setHolidayModalOpen(true)}
-            style={[styles.smallChip, { backgroundColor: p.cardMuted }]}>
-            <Ionicons name="calendar-outline" size={14} color={p.textSecondary} />
-            <Text style={[styles.smallChipText, { color: p.textSecondary }]}>
+            style={[
+              styles.smallChip,
+              styles.dateActionBtn,
+              { backgroundColor: p.cardMuted, borderColor: p.border },
+            ]}>
+            <Ionicons name="calendar-outline" size={15} color={p.textSecondary} />
+            <Text style={[styles.smallChipText, { color: p.textSecondary }]} numberOfLines={1}>
               Holidays{activeHolidaysCount > 0 ? ` (${activeHolidaysCount})` : ''}
             </Text>
           </Pressable>
         </View>
-        <Pressable
-          onPress={() => {
-            if (schedule.holiday) {
+        <View style={styles.dateActionRow}>
+          <Pressable
+            onPress={() => {
+              if (schedule.holiday) {
+                confirmHolidayAction({
+                  title: 'Remove Holiday',
+                  message: `Cancel "${schedule.holiday.title}" on ${selectedDateISO} and restore scheduled classes? Previously recorded Present/Absent attendance will be preserved.`,
+                  confirmLabel: 'Remove Holiday',
+                  destructive: true,
+                  onConfirm: () => removeHoliday(schedule.holiday!.id),
+                });
+                return;
+              }
+              const impact = previewHoliday(selectedDateISO);
+              const backupNote =
+                impact.existingMarkedSessions.length > 0
+                  ? `\n\nNote: ${impact.existingMarkedSessions.length} session(s) already have recorded attendance. Their prior status will be safely backed up and restored if you remove this holiday.`
+                  : '';
               confirmHolidayAction({
-                title: 'Remove Holiday',
-                message: `Cancel "${schedule.holiday.title}" on ${selectedDateISO} and restore scheduled classes? Previously recorded Present/Absent attendance will be preserved.`,
-                confirmLabel: 'Remove Holiday',
-                destructive: true,
-                onConfirm: () => removeHoliday(schedule.holiday!.id),
+                title: 'Mark Holiday',
+                message: `Mark this date as a holiday? All scheduled theory and practical classes for this date will be marked No Class.${backupNote}`,
+                confirmLabel: 'Mark Holiday',
+                onConfirm: () => markHoliday(selectedDateISO),
               });
-              return;
-            }
-            const impact = previewHoliday(selectedDateISO);
-            const backupNote =
-              impact.existingMarkedSessions.length > 0
-                ? `\n\nNote: ${impact.existingMarkedSessions.length} session(s) already have recorded attendance. Their prior status will be safely backed up and restored if you remove this holiday.`
-                : '';
-            confirmHolidayAction({
-              title: 'Mark Holiday',
-              message: `Mark this date as a holiday? All scheduled theory and practical classes for this date will be marked No Class.${backupNote}`,
-              confirmLabel: 'Mark Holiday',
-              onConfirm: () => markHoliday(selectedDateISO),
-            });
-          }}
-          style={[
-            styles.smallChip,
-            { backgroundColor: schedule.holiday ? p.warningSoft : p.cardMuted },
-          ]}>
-          <Ionicons
-            name={schedule.holiday ? 'sunny' : 'sunny-outline'}
-            size={14}
-            color={schedule.holiday ? p.warning : p.textSecondary}
-          />
-          <Text
+            }}
             style={[
-              styles.smallChipText,
-              { color: schedule.holiday ? p.warning : p.textSecondary },
+              styles.smallChip,
+              styles.dateActionBtn,
+              {
+                backgroundColor: schedule.holiday ? p.warningSoft : p.cardMuted,
+                borderColor: schedule.holiday ? p.warning : p.border,
+              },
             ]}>
-            {schedule.holiday ? 'Remove Holiday' : 'Mark Holiday'}
-          </Text>
-        </Pressable>
+            <Ionicons
+              name={schedule.holiday ? 'sunny' : 'sunny-outline'}
+              size={15}
+              color={schedule.holiday ? p.warning : p.textSecondary}
+            />
+            <Text
+              style={[
+                styles.smallChipText,
+                { color: schedule.holiday ? p.warning : p.textSecondary },
+              ]}
+              numberOfLines={1}>
+              {schedule.holiday ? 'Remove Holiday' : 'Mark Holiday'}
+            </Text>
+          </Pressable>
+        </View>
       </View>
 
       {/* Daily Classes */}
@@ -253,82 +266,6 @@ export default function AttendanceScreen() {
           })}
         </View>
       )}
-
-      {/* Subject-wise Summary */}
-      <SectionTitle title="Subject Health" />
-      {overallReport.subjects.length === 0 ? (
-        <EmptyState
-          icon="book-outline"
-          title="No Subjects Yet"
-          message="Subjects appear automatically once you add timetable slots."
-        />
-      ) : (
-        <View style={{ gap: 10 }}>
-          {overallReport.subjects.map((sub) => (
-            <Pressable
-              key={sub.subjectId}
-              onPress={() =>
-                router.push({ pathname: '/subject/[id]', params: { id: sub.subjectId } })
-              }>
-              <Card style={{ gap: 8 }}>
-                <View style={styles.subTop}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.subCode, { color: sub.accentColor }]}>
-                      {sub.subjectCode}
-                    </Text>
-                    <Text style={[styles.subName, { color: p.text }]} numberOfLines={1}>
-                      {sub.subjectName}
-                    </Text>
-                  </View>
-                  <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                    <Text
-                      style={[
-                        styles.subPercent,
-                        {
-                          color: !sub.overall.hasEligibleSessions
-                            ? p.textMuted
-                            : sub.overall.isOnTrack
-                              ? p.success
-                              : p.danger,
-                        },
-                      ]}>
-                      {sub.overall.hasEligibleSessions
-                        ? `${sub.overall.percentage.toFixed(1)}%`
-                        : '--'}
-                    </Text>
-                    <Badge
-                      label={
-                        !sub.overall.hasEligibleSessions
-                          ? `Target ${sub.targetPercentage}%`
-                          : sub.overall.isOnTrack
-                            ? `${sub.overall.safeBunks} safe bunks`
-                            : `Need ${sub.overall.classesNeededToRecover}`
-                      }
-                      tone={
-                        !sub.overall.hasEligibleSessions
-                          ? 'neutral'
-                          : sub.overall.isOnTrack
-                            ? 'success'
-                            : 'danger'
-                      }
-                    />
-                  </View>
-                </View>
-
-                <ProgressBar
-                  value={sub.overall.percentage}
-                  target={sub.targetPercentage}
-                  color={sub.overall.isOnTrack ? sub.accentColor : p.danger}
-                />
-
-                <Text style={[styles.subMeta, { color: p.textMuted }]}>
-                  {sub.overall.presentCount} present / {sub.overall.totalEligibleSessions} counted • Tap for details
-                </Text>
-              </Card>
-            </Pressable>
-          ))}
-        </View>
-      )}
       <HolidayModal
         visible={holidayModalOpen}
         initialDateISO={selectedDateISO}
@@ -345,8 +282,14 @@ const styles = StyleSheet.create({
   dateCenter: { alignItems: 'center' },
   dateDay: { fontSize: 16, fontWeight: '800' },
   dateSub: { fontSize: 12, marginTop: 2 },
-  dateActions: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
-  dateActionGroup: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  dateActions: { gap: 8 },
+  dateActionRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  dateActionBtn: {
+    flex: 1,
+    minHeight: 40,
+    justifyContent: 'center',
+    borderWidth: 1,
+  },
   holidayBanner: { gap: 4, padding: 12 },
   holidayBannerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   holidayBannerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
@@ -355,15 +298,11 @@ const styles = StyleSheet.create({
   smallChip: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 6,
     paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingVertical: 9,
     borderRadius: 999,
   },
-  smallChipText: { fontSize: 12, fontWeight: '700' },
-  subTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
-  subCode: { fontSize: 12, fontWeight: '800' },
-  subName: { fontSize: 15, fontWeight: '700' },
-  subPercent: { fontSize: 17, fontWeight: '800' },
-  subMeta: { fontSize: 12 },
+  smallChipText: { fontSize: 13, fontWeight: '700' },
 });

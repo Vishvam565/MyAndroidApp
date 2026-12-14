@@ -775,4 +775,281 @@ describe('syncEngine duplicate prevention, conflict resolution, and backoff', ()
       false,
     );
   });
+
+  it('does NOT re-dirty synced profile/semesters/subjects/slots/holidays when remote contains Firestore sync metadata', () => {
+    const profile = {
+      id: 'profile-1',
+      studentName: 'Vishvam',
+      collegeName: 'LDRP',
+      department: 'CE',
+      semester: 'Semester 5',
+      division: 'P',
+      batch: 'P1',
+      academicYear: '2026-27',
+      defaultTargetPercentage: 75,
+      onboardingCompleted: true,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const semester = {
+      id: 'sem-5',
+      name: 'Semester 5',
+      startDate: '2026-07-01',
+      endDate: '2026-12-31',
+      isActive: true,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const subject = {
+      id: 'sub-1',
+      semesterId: 'sem-5',
+      code: 'CS501',
+      name: 'DBMS',
+      color: '#285900',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const slot = {
+      id: 'slot-1',
+      semesterId: 'sem-5',
+      subjectId: 'sub-1',
+      dayOfWeek: 1,
+      startTime: '09:00',
+      endTime: '10:00',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const holiday = {
+      id: 'hol-1',
+      semesterId: 'sem-5',
+      date: '2026-12-25',
+      title: 'Holiday',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+
+    const withCloudMeta = (obj) => ({
+      ...obj,
+      ownerUid: 'uid-123',
+      deviceId: 'dev-1',
+      revision: 1,
+      cloudSyncedAt: { seconds: 1797150000, nanoseconds: 0 },
+    });
+
+    const local = makeBaseState({
+      profile,
+      semesters: [semester],
+      subjects: [subject],
+      slots: [slot],
+      holidays: [holiday],
+    });
+
+    const res = reconcileStateSnapshots({
+      local,
+      remote: {
+        profile: withCloudMeta(profile),
+        settings: withCloudMeta(local.settings),
+        semesters: [withCloudMeta(semester)],
+        subjects: [withCloudMeta(subject)],
+        slots: [withCloudMeta(slot)],
+        attendanceRecords: [],
+        holidays: [withCloudMeta(holiday)],
+        exceptions: [],
+      },
+      pendingOutbox: [],
+      localDeviceId: 'dev-1',
+    });
+
+    assert.equal(res.conflictsResolved, 0);
+    assert.equal(res.dirtyCollections.profile, false);
+    assert.equal(res.dirtyCollections.settings, false);
+    assert.equal(res.dirtyCollections.semesters.length, 0);
+    assert.equal(res.dirtyCollections.subjects.length, 0);
+    assert.equal(res.dirtyCollections.slots.length, 0);
+    assert.equal(res.dirtyCollections.holidays.length, 0);
+    assert.equal(res.dirtyCollections.exceptions.length, 0);
+  });
+
+  it('retains createdAt, semesterId, and subjectId on soft-deleted attendance tombstones via watermarks', () => {
+    const dedupKey = getAttendanceDedupKey('2026-12-13', 'slot-1');
+    const res = reconcileStateSnapshots({
+      local: makeBaseState({ attendanceRecords: [] }),
+      remote: {
+        profile: null,
+        settings: null,
+        semesters: [],
+        subjects: [],
+        slots: [],
+        attendanceRecords: [
+          makeAttendance({
+            id: 'att_2026-12-13_slot-1',
+            semesterId: 'sem-5',
+            subjectId: 'sub-1',
+            slotId: 'slot-1',
+            date: '2026-12-13',
+            status: 'PRESENT',
+            revision: 2,
+            createdAt: '2026-12-13T04:00:00.000Z',
+            updatedAt: '2026-12-13T05:00:00.000Z',
+            deviceId: 'dev-1',
+          }),
+        ],
+        holidays: [],
+        exceptions: [],
+      },
+      pendingOutbox: [
+        {
+          opId: 'op-del-tombstone',
+          ownerUid: 'uid-1',
+          collection: 'attendanceRecords',
+          docId: dedupKey,
+          operation: 'delete',
+          payloadJson: '{}',
+          clientUpdatedAt: '2026-12-13T06:00:00.000Z',
+          revision: 3,
+          attempts: 0,
+          status: 'pending',
+        },
+      ],
+      localTombstones: {
+        attendanceRecords: {
+          [dedupKey]: '2026-12-13T06:00:00.000Z',
+        },
+      },
+      localWatermarks: {
+        [dedupKey]: {
+          id: 'att_2026-12-13_slot-1',
+          semesterId: 'sem-5',
+          subjectId: 'sub-1',
+          createdAt: '2026-12-13T04:00:00.000Z',
+          revision: 3,
+          baseRevision: 2,
+          lastSyncedRev: 2,
+          editCount: 2,
+          deletedAt: '2026-12-13T06:00:00.000Z',
+        },
+      },
+      localDeviceId: 'dev-1',
+    });
+
+    assert.equal(res.dirtyCollections.attendanceRecords.length, 1);
+    const tombstone = res.dirtyCollections.attendanceRecords[0];
+    assert.equal(tombstone.semesterId, 'sem-5');
+    assert.equal(tombstone.subjectId, 'sub-1');
+    assert.equal(tombstone.createdAt, '2026-12-13T04:00:00.000Z');
+    assert.equal(tombstone.deletedAt, '2026-12-13T06:00:00.000Z');
+  });
+
+  it('preserves cloud revisions and original createdAt across all entity collections and settings on reconcile', () => {
+    const tOldCreated = '2026-11-01T00:00:00.000Z';
+    const tCloudUpdated = '2026-12-10T10:00:00.000Z';
+    const tLocalNewer = '2026-12-12T12:00:00.000Z';
+
+    const local = makeBaseState({
+      profile: {
+        id: 'profile-1',
+        studentName: 'Vishvam Updated',
+        collegeName: 'LDRP',
+        department: 'CE',
+        semester: 'Semester 5',
+        division: 'P',
+        batch: 'P1',
+        academicYear: '2026-27',
+        defaultTargetPercentage: 75,
+        onboardingCompleted: true,
+        createdAt: '2026-12-12T00:00:00.000Z',
+        updatedAt: tLocalNewer,
+        revision: 1,
+      },
+      semesters: [
+        {
+          id: 'sem-5',
+          name: 'Semester 5 Local Edit',
+          startDate: '2026-07-01',
+          endDate: '2026-12-31',
+          isActive: true,
+          createdAt: '2026-12-12T00:00:00.000Z',
+          updatedAt: tLocalNewer,
+          revision: 1,
+        },
+      ],
+      holidays: [
+        {
+          id: 'hol-1',
+          semesterId: 'sem-5',
+          date: '2026-12-25',
+          title: 'Christmas Updated',
+          createdAt: '2026-12-12T00:00:00.000Z',
+          updatedAt: tLocalNewer,
+          revision: 1,
+        },
+      ],
+      settings: {
+        theme: 'dark',
+        splitTheoryPractical: true,
+        lowAttendanceAlerts: true,
+        updatedAt: tLocalNewer,
+        revision: 1,
+      },
+    });
+
+    const remote = {
+      profile: {
+        ...local.profile,
+        studentName: 'Vishvam',
+        createdAt: tOldCreated,
+        updatedAt: tCloudUpdated,
+        revision: 4,
+      },
+      settings: {
+        theme: 'light',
+        splitTheoryPractical: true,
+        lowAttendanceAlerts: true,
+        updatedAt: tCloudUpdated,
+        revision: 6,
+      },
+      semesters: [
+        {
+          ...local.semesters[0],
+          name: 'Semester 5',
+          createdAt: tOldCreated,
+          updatedAt: tCloudUpdated,
+          revision: 3,
+        },
+      ],
+      subjects: [],
+      slots: [],
+      attendanceRecords: [],
+      holidays: [
+        {
+          ...local.holidays[0],
+          title: 'Christmas',
+          createdAt: tOldCreated,
+          updatedAt: tCloudUpdated,
+          revision: 5,
+        },
+      ],
+      exceptions: [],
+    };
+
+    const res = reconcileStateSnapshots({
+      local,
+      remote,
+      pendingOutbox: [],
+      localDeviceId: 'dev-1',
+    });
+
+    assert.equal(res.dirtyCollections.profile, true);
+    assert.equal(res.mergedState.profile?.createdAt, tOldCreated);
+    assert.equal(res.mergedState.profile?.revision, 5);
+
+    assert.equal(res.dirtyCollections.settings, true);
+    assert.equal(res.mergedState.settings.revision, 7);
+
+    assert.equal(res.dirtyCollections.semesters[0]?.createdAt, tOldCreated);
+    assert.equal(res.dirtyCollections.semesters[0]?.revision, 4);
+
+    assert.equal(res.dirtyCollections.holidays[0]?.createdAt, tOldCreated);
+    assert.equal(res.dirtyCollections.holidays[0]?.revision, 6);
+  });
 });

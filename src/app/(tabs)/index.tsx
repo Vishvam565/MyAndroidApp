@@ -45,7 +45,7 @@ export default function DashboardScreen() {
   const todaySchedule = useMemo(() => {
     const currentNow = new Date();
     return buildDailySchedule({
-      targetDate: currentNow,
+      targetDate: parseISODateLocal(todayISO),
       todayDate: currentNow,
       slots: state.slots,
       semesters: state.semesters,
@@ -59,6 +59,7 @@ export default function DashboardScreen() {
       },
     });
   }, [
+    todayISO,
     state.slots,
     state.semesters,
     state.subjects,

@@ -8,11 +8,18 @@ import {
   stripKnownDemoArtifacts,
   type AttendanceWatermarkEntry,
 } from "@/services/syncEngine";
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  MAX_NOTIFICATIONS,
+  sortNotificationsNewestFirst,
+} from "@/services/notificationEngine";
 import type {
+  AppNotification,
   AppPersistedState,
   AppSettings,
   AttendanceRecord,
   ConflictResolutionBackup,
+  NotificationPreferences,
   RecordConflictItem,
   SyncCollectionName,
   SyncOutboxItem,
@@ -37,6 +44,8 @@ const CONFLICTS_KEY_PREFIX = "@attendai_conflicts_v2:";
 const CONFLICT_BACKUPS_KEY_PREFIX = "@attendai_conflict_backups_v2:";
 const ATT_WATERMARKS_KEY_PREFIX = "@attendai_att_watermarks_v2:";
 const HOLIDAY_SNAPSHOTS_KEY_PREFIX = "@attendai_holiday_snapshots_v1:";
+const NOTIFICATIONS_KEY_PREFIX = "@attendai_notifications_v1:";
+const NOTIFICATION_PREFS_KEY_PREFIX = "@attendai_notification_prefs_v1:";
 const META_KEY_PREFIX = "@attendai_meta_v2:";
 const DEVICE_ID_KEY = "@attendai_device_id_v1";
 const MIGRATED_LEGACY_KEY = "@attendai_migrated_legacy_v1";
@@ -110,6 +119,8 @@ const conflictBackupsCacheByOwner = new Map<
   ConflictResolutionBackup[]
 >();
 const lastSyncAtCacheByOwner = new Map<string, string | null>();
+const notificationsCacheByOwner = new Map<string, AppNotification[]>();
+const notificationPrefsCacheByOwner = new Map<string, NotificationPreferences>();
 let cachedDeviceId: string | null = null;
 const recoveredInFlightOwners = new Set<string>();
 
@@ -286,6 +297,36 @@ function enrichAttendanceRecords(
   });
 }
 
+function enrichEntityRevisionAndCreatedAt<
+  T extends { id: string; createdAt?: string; updatedAt?: string; revision?: number },
+>(
+  prevItems: readonly T[],
+  nextItems: readonly T[],
+  getKey: (item: T) => string,
+): T[] {
+  const prevMap = new Map<string, T>();
+  for (const item of prevItems) {
+    prevMap.set(getKey(item), item);
+  }
+  return nextItems.map((item) => {
+    const prev = prevMap.get(getKey(item));
+    if (!prev) {
+      return {
+        ...item,
+        revision: typeof item.revision === "number" && item.revision >= 1 ? Math.trunc(item.revision) : 1,
+      };
+    }
+    const prevRev = typeof prev.revision === "number" && prev.revision >= 1 ? Math.trunc(prev.revision) : 1;
+    const nextRev = typeof item.revision === "number" && item.revision >= 1 ? Math.trunc(item.revision) : 1;
+    const changed = JSON.stringify(prev) !== JSON.stringify(item);
+    return {
+      ...item,
+      ...(prev.createdAt ? { createdAt: prev.createdAt } : {}),
+      revision: changed ? Math.max(prevRev, nextRev) + 1 : Math.max(prevRev, nextRev),
+    };
+  });
+}
+
 function buildDiffMutations(
   prevState: AppPersistedState,
   nextState: AppPersistedState,
@@ -308,7 +349,7 @@ function buildDiffMutations(
       operation: "upsert",
       payloadJson: JSON.stringify(nextState.profile),
       clientUpdatedAt: nextState.profile.updatedAt || now,
-      revision: 1,
+      revision: nextState.profile.revision ?? 1,
     });
   }
 
@@ -325,7 +366,7 @@ function buildDiffMutations(
       operation: "upsert",
       payloadJson: JSON.stringify(stampedSettings),
       clientUpdatedAt: stampedSettings.updatedAt ?? now,
-      revision: 1,
+      revision: stampedSettings.revision ?? 1,
     });
   }
 
@@ -582,6 +623,9 @@ function mergeWatermarksFromState(
     );
     next[key] = {
       id: rec.id || prev?.id || getDeterministicAttendanceId(rec.date, rec.slotId, rec.subjectCode),
+      semesterId: rec.semesterId || prev?.semesterId,
+      subjectId: rec.subjectId || prev?.subjectId,
+      createdAt: rec.createdAt || prev?.createdAt || rec.markedAt || rec.updatedAt,
       revision: rev,
       baseRevision: baseRev,
       lastSyncedRev: syncedRev,
@@ -599,6 +643,9 @@ function mergeWatermarksFromState(
       const nextRev = Math.max((prev?.revision ?? 1) + (prev?.deletedAt ? 0 : 1), 2);
       next[key] = {
         id: prev?.id ?? getDeterministicAttendanceId(date, slotId),
+        semesterId: prev?.semesterId,
+        subjectId: prev?.subjectId,
+        createdAt: prev?.createdAt ?? deletedAt,
         revision: nextRev,
         baseRevision: prev?.baseRevision ?? 0,
         lastSyncedRev: prev?.lastSyncedRev ?? 0,
@@ -637,8 +684,66 @@ export async function saveLocalState(
     attDiffPreview.upserts.map((r) => getAttendanceDedupKey(r.date, r.slotId)),
   );
   const watermarks = await loadAttendanceWatermarks(ownerUid);
+  const profileChanged =
+    Boolean(prelimNext.profile) &&
+    JSON.stringify(prevState.profile) !== JSON.stringify(prelimNext.profile);
+  const enrichedProfile = prelimNext.profile
+    ? {
+        ...prelimNext.profile,
+        createdAt: prevState.profile?.createdAt ?? prelimNext.profile.createdAt,
+        revision: profileChanged
+          ? Math.max(
+              prevState.profile?.revision ?? 0,
+              prelimNext.profile.revision ?? 0,
+            ) + (prevState.profile ? 1 : 0) || 1
+          : Math.max(prevState.profile?.revision ?? 1, prelimNext.profile.revision ?? 1),
+      }
+    : null;
+
+  const settingsChanged =
+    JSON.stringify(prevState.settings) !== JSON.stringify(prelimNext.settings);
+  const enrichedSettings: AppSettings = {
+    ...prelimNext.settings,
+    updatedAt: settingsChanged
+      ? prelimNext.settings.updatedAt &&
+        prelimNext.settings.updatedAt !== prevState.settings.updatedAt
+        ? prelimNext.settings.updatedAt
+        : now
+      : (prelimNext.settings.updatedAt ?? prevState.settings.updatedAt),
+    revision: settingsChanged
+      ? Math.max(prevState.settings.revision ?? 0, prelimNext.settings.revision ?? 0) + 1
+      : Math.max(prevState.settings.revision ?? 1, prelimNext.settings.revision ?? 1),
+  };
+
   const enrichedNext: AppPersistedState = {
     ...prelimNext,
+    profile: enrichedProfile,
+    settings: enrichedSettings,
+    semesters: enrichEntityRevisionAndCreatedAt(
+      prevState.semesters,
+      prelimNext.semesters,
+      (s) => s.id,
+    ),
+    subjects: enrichEntityRevisionAndCreatedAt(
+      prevState.subjects,
+      prelimNext.subjects,
+      (s) => s.id,
+    ),
+    slots: enrichEntityRevisionAndCreatedAt(
+      prevState.slots,
+      prelimNext.slots,
+      (s) => s.id,
+    ),
+    holidays: enrichEntityRevisionAndCreatedAt(
+      prevState.holidays,
+      prelimNext.holidays,
+      (h) => h.id,
+    ),
+    exceptions: enrichEntityRevisionAndCreatedAt(
+      prevState.exceptions,
+      prelimNext.exceptions,
+      (e) => e.id,
+    ),
     attendanceRecords: enrichAttendanceRecords(
       prelimNext.attendanceRecords,
       deviceId,
@@ -983,6 +1088,78 @@ export async function requeueFailedOutboxItems(
   });
 }
 
+export async function upsertOutboxFailures(
+  ownerUid: string,
+  items: readonly {
+    collection: SyncCollectionName;
+    docId: string;
+    operation: "upsert" | "delete";
+    payload: Record<string, unknown>;
+    clientUpdatedAt: string;
+    revision: number;
+  }[],
+  details: {
+    errorMessage: string;
+    permanent: boolean;
+    nextRetryAt: string | null;
+  },
+): Promise<void> {
+  if (ownerUid === LOCAL_OWNER_UID || items.length === 0) return;
+  const now = new Date().toISOString();
+  return enqueueSerializedWrite(async () => {
+    const existing = await loadOutboxStore(ownerUid);
+    const byKey = new Map(existing.map((i) => [`${i.collection}:${i.docId}`, i]));
+    const nextStatus = details.permanent ? "failed_permanent" : "pending";
+    for (const item of items) {
+      const mapKey = `${item.collection}:${item.docId}`;
+      const prev = byKey.get(mapKey);
+      byKey.set(mapKey, {
+        opId: prev?.opId ?? `${ownerUid}:${item.collection}:${item.docId}`,
+        ownerUid,
+        collection: item.collection,
+        docId: item.docId,
+        operation: item.operation,
+        payloadJson: JSON.stringify(item.payload),
+        clientUpdatedAt: item.clientUpdatedAt,
+        revision: Math.max(item.revision, prev?.revision ?? 1),
+        status: nextStatus,
+        attempts: (prev?.attempts ?? 0) + 1,
+        nextRetryAt: details.permanent ? null : details.nextRetryAt,
+        lastError: details.errorMessage,
+        createdAt: prev?.createdAt ?? now,
+      });
+    }
+    await saveOutboxStore(ownerUid, Array.from(byKey.values()));
+  });
+}
+
+export function computeSyncCounters(
+  outboxItems: readonly SyncOutboxItem[],
+  state?: AppPersistedState,
+): { pendingCount: number; failedPermanentCount: number } {
+  const outboxKeys = new Set(
+    outboxItems.map((i) => `${i.collection}:${i.docId}`),
+  );
+  let unsyncedLocalAtt = 0;
+  if (state) {
+    for (const rec of state.attendanceRecords) {
+      if (rec.syncStatus === "pending") {
+        const key = `attendanceRecords:${getAttendanceDedupKey(rec.date, rec.slotId)}`;
+        if (!outboxKeys.has(key)) {
+          unsyncedLocalAtt += 1;
+        }
+      }
+    }
+  }
+  const failedPermanentCount = outboxItems.filter(
+    (i) => i.status === "failed_permanent",
+  ).length;
+  return {
+    pendingCount: outboxItems.length + unsyncedLocalAtt,
+    failedPermanentCount,
+  };
+}
+
 export async function loadHolidaySnapshots(
   ownerUid: string,
 ): Promise<Record<string, HolidayAttendanceSnapshot>> {
@@ -1180,6 +1357,17 @@ export async function claimLocalDataForUser(userId: string): Promise<boolean> {
       ...userHolidaySnapshots,
     });
   }
+  const guestNotifications = await loadUserNotifications(LOCAL_OWNER_UID);
+  if (guestNotifications.length > 0) {
+    const userNotifications = await loadUserNotifications(userId);
+    const byId = new Map(userNotifications.map((n) => [n.id, n]));
+    for (const n of guestNotifications) {
+      if (!byId.has(n.id)) {
+        byId.set(n.id, { ...n, userId });
+      }
+    }
+    await saveUserNotifications(userId, Array.from(byId.values()));
+  }
   await clearOwnerLocalData(LOCAL_OWNER_UID, { preserveLegacyArchive: true });
   return true;
 }
@@ -1198,6 +1386,8 @@ export async function clearOwnerLocalData(
     await AsyncStorage.removeItem(`${CONFLICTS_KEY_PREFIX}${ownerUid}`);
     await AsyncStorage.removeItem(`${ATT_WATERMARKS_KEY_PREFIX}${ownerUid}`);
     await AsyncStorage.removeItem(`${HOLIDAY_SNAPSHOTS_KEY_PREFIX}${ownerUid}`);
+    await AsyncStorage.removeItem(`${NOTIFICATIONS_KEY_PREFIX}${ownerUid}`);
+    await AsyncStorage.removeItem(`${NOTIFICATION_PREFS_KEY_PREFIX}${ownerUid}`);
     await AsyncStorage.removeItem(`${META_KEY_PREFIX}${ownerUid}:lastSyncAt`);
     if (!options.preserveLegacyArchive && ownerUid === LOCAL_OWNER_UID) {
       await AsyncStorage.removeItem(LEGACY_STORAGE_KEY);
@@ -1207,6 +1397,8 @@ export async function clearOwnerLocalData(
     tombstonesCacheByOwner.delete(ownerUid);
     watermarksCacheByOwner.delete(ownerUid);
     holidaySnapshotsCacheByOwner.delete(ownerUid);
+    notificationsCacheByOwner.delete(ownerUid);
+    notificationPrefsCacheByOwner.delete(ownerUid);
     conflictsCacheByOwner.delete(ownerUid);
     conflictBackupsCacheByOwner.delete(ownerUid);
     lastSyncAtCacheByOwner.delete(ownerUid);
@@ -1235,5 +1427,101 @@ export async function setLastSyncTimestamp(
   return enqueueSerializedWrite(async () => {
     await AsyncStorage.setItem(`${META_KEY_PREFIX}${ownerUid}:lastSyncAt`, iso);
     lastSyncAtCacheByOwner.set(ownerUid, iso);
+  });
+}
+
+export async function loadUserNotifications(
+  ownerUid: string,
+): Promise<AppNotification[]> {
+  if (notificationsCacheByOwner.has(ownerUid)) {
+    return notificationsCacheByOwner.get(ownerUid) ?? [];
+  }
+  const raw = await AsyncStorage.getItem(`${NOTIFICATIONS_KEY_PREFIX}${ownerUid}`);
+  if (!raw) {
+    notificationsCacheByOwner.set(ownerUid, []);
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    const sanitized = Array.isArray(parsed)
+      ? sortNotificationsNewestFirst(
+          parsed.filter(
+            (n): n is AppNotification =>
+              Boolean(n && typeof n.id === "string" && typeof n.title === "string" && typeof n.message === "string"),
+          ),
+        ).slice(0, MAX_NOTIFICATIONS)
+      : [];
+    notificationsCacheByOwner.set(ownerUid, sanitized);
+    return sanitized;
+  } catch {
+    notificationsCacheByOwner.set(ownerUid, []);
+    return [];
+  }
+}
+
+export async function saveUserNotifications(
+  ownerUid: string,
+  items: readonly AppNotification[],
+): Promise<AppNotification[]> {
+  const sanitized = sortNotificationsNewestFirst(items).slice(0, MAX_NOTIFICATIONS);
+  return enqueueSerializedWrite(async () => {
+    await AsyncStorage.setItem(
+      `${NOTIFICATIONS_KEY_PREFIX}${ownerUid}`,
+      JSON.stringify(sanitized),
+    );
+    notificationsCacheByOwner.set(ownerUid, sanitized);
+    return sanitized;
+  });
+}
+
+export async function loadNotificationPreferences(
+  ownerUid: string,
+): Promise<NotificationPreferences> {
+  if (notificationPrefsCacheByOwner.has(ownerUid)) {
+    return notificationPrefsCacheByOwner.get(ownerUid)!;
+  }
+  const raw = await AsyncStorage.getItem(
+    `${NOTIFICATION_PREFS_KEY_PREFIX}${ownerUid}`,
+  );
+  if (!raw) {
+    notificationPrefsCacheByOwner.set(ownerUid, DEFAULT_NOTIFICATION_PREFERENCES);
+    return DEFAULT_NOTIFICATION_PREFERENCES;
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<NotificationPreferences>;
+    const merged: NotificationPreferences = {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      attendanceReminders:
+        parsed.attendanceReminders ?? DEFAULT_NOTIFICATION_PREFERENCES.attendanceReminders,
+      timetableReminders:
+        parsed.timetableReminders ?? DEFAULT_NOTIFICATION_PREFERENCES.timetableReminders,
+      practicalReminders:
+        parsed.practicalReminders ?? DEFAULT_NOTIFICATION_PREFERENCES.practicalReminders,
+      attendanceWarnings:
+        parsed.attendanceWarnings ?? DEFAULT_NOTIFICATION_PREFERENCES.attendanceWarnings,
+      syncNotifications:
+        parsed.syncNotifications ?? DEFAULT_NOTIFICATION_PREFERENCES.syncNotifications,
+      appAnnouncements:
+        parsed.appAnnouncements ?? DEFAULT_NOTIFICATION_PREFERENCES.appAnnouncements,
+    };
+    notificationPrefsCacheByOwner.set(ownerUid, merged);
+    return merged;
+  } catch {
+    notificationPrefsCacheByOwner.set(ownerUid, DEFAULT_NOTIFICATION_PREFERENCES);
+    return DEFAULT_NOTIFICATION_PREFERENCES;
+  }
+}
+
+export async function saveNotificationPreferences(
+  ownerUid: string,
+  prefs: NotificationPreferences,
+): Promise<NotificationPreferences> {
+  return enqueueSerializedWrite(async () => {
+    await AsyncStorage.setItem(
+      `${NOTIFICATION_PREFS_KEY_PREFIX}${ownerUid}`,
+      JSON.stringify(prefs),
+    );
+    notificationPrefsCacheByOwner.set(ownerUid, prefs);
+    return prefs;
   });
 }

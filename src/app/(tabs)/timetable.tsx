@@ -231,19 +231,25 @@ export default function TimetableScreen() {
     <View style={{ flex: 1, backgroundColor: p.background }}>
       <ScrollView contentContainerStyle={styles.container}>
         <View style={styles.topActions}>
-          <ActionButton
-            title="Import Timetable"
-            icon="calendar-outline"
-            variant="secondary"
-            onPress={() => router.push("/timetable-import")}
-            style={{ flex: 1 }}
-          />
-          <ActionButton
-            title="Add Slot"
-            icon="add-circle"
-            onPress={openModal}
-            style={{ flex: 1 }}
-          />
+          <View style={styles.topActionCol}>
+            <ActionButton
+              title="Import Timetable"
+              icon="calendar-outline"
+              variant="secondary"
+              onPress={() => router.push("/timetable-import")}
+              style={styles.topActionBtn}
+              textStyle={styles.topActionText}
+            />
+          </View>
+          <View style={styles.topActionCol}>
+            <ActionButton
+              title="Add Slot"
+              icon="add-circle"
+              onPress={openModal}
+              style={styles.topActionBtn}
+              textStyle={styles.topActionText}
+            />
+          </View>
         </View>
 
         {/* Weekday Tabs */}
@@ -635,7 +641,10 @@ export default function TimetableScreen() {
 
 const styles = StyleSheet.create({
   container: { padding: 16, gap: 12, paddingBottom: 112 },
-  topActions: { flexDirection: "row", gap: 10 },
+  topActions: { flexDirection: "row", alignItems: "stretch", gap: 10 },
+  topActionCol: { flex: 1 },
+  topActionBtn: { flex: 1, minHeight: 48, paddingHorizontal: 10, gap: 6 },
+  topActionText: { fontSize: 13, lineHeight: 17 },
   dayStrip: { flexDirection: "row", gap: 8, paddingVertical: 2 },
   dayHeaderRow: {
     flexDirection: "row",

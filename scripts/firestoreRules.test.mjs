@@ -363,3 +363,204 @@ test('demo and unspecified paths are denied', async () => {
   await assertFails(setDoc(doc(dbA, `users/${ownerA}/demoData/sample`), { label: 'DEMO' }));
   await assertFails(getDocs(collection(dbA, `users/${ownerA}/privateNotes`)));
 });
+
+test('soft-deleted attendance tombstones allow empty semesterId/subjectId while active records require them', async () => {
+  const dbA = environment.authenticatedContext(ownerA).firestore();
+  const activeKey = '2025-04-21__slot-active';
+  const activeRef = doc(dbA, paths.attendance(ownerA, '2025-04-21', 'slot-active'));
+  await assertFails(
+    setDoc(activeRef, {
+      ...attendance(ownerA, { slotId: 'slot-active', semesterId: '', subjectId: '' }),
+    }),
+  );
+
+  const tombRef = doc(dbA, paths.attendance(ownerA, '2025-04-21', 'slot-tomb'));
+  await assertSucceeds(
+    setDoc(tombRef, {
+      ...attendance(ownerA, {
+        id: 'att_2025-04-21_slot-tomb',
+        slotId: 'slot-tomb',
+        semesterId: '',
+        subjectId: '',
+        status: 'NOT_MARKED',
+        deletedAt: '2025-05-02T10:00:00.000Z',
+        updatedAt: '2025-05-02T10:00:00.000Z',
+        revision: 2,
+      }),
+    }),
+  );
+  assert.ok(activeKey);
+});
+
+test('holiday and profile updates require preserved createdAt and monotonic revision', async () => {
+  const dbA = environment.authenticatedContext(ownerA).firestore();
+  const holRef = doc(dbA, paths.holiday(ownerA, 'holiday-4a'));
+  await assertSucceeds(setDoc(holRef, holiday(ownerA, { revision: 3 })));
+  await assertFails(
+    setDoc(holRef, holiday(ownerA, { revision: 1, updatedAt: '2025-05-02T12:00:00.000Z' }), {
+      merge: true,
+    }),
+  );
+  await assertFails(
+    setDoc(
+      holRef,
+      holiday(ownerA, {
+        revision: 4,
+        createdAt: '2025-05-02T12:00:00.000Z',
+        updatedAt: '2025-05-02T12:00:00.000Z',
+      }),
+      { merge: true },
+    ),
+  );
+  await assertSucceeds(
+    setDoc(holRef, holiday(ownerA, { revision: 4, updatedAt: '2025-05-02T12:00:00.000Z' }), {
+      merge: true,
+    }),
+  );
+});
+
+test('all 8 synced document paths support create, read/pull, update, soft delete, and block cross-user reads', async () => {
+  const dbA = environment.authenticatedContext(ownerA).firestore();
+  const dbB = environment.authenticatedContext(ownerB).firestore();
+  const t1 = '2026-05-01T12:00:00.000Z';
+  const t2 = '2026-05-02T12:00:00.000Z';
+  const t3 = '2026-05-03T12:00:00.000Z';
+
+  const entries = [
+    {
+      path: paths.profile(ownerA),
+      createDoc: profile(ownerA, { revision: 1, createdAt: t1, updatedAt: t1 }),
+      updateDocData: {
+        ...profile(ownerA, { studentName: 'Updated', revision: 2, createdAt: t1, updatedAt: t2 }),
+        cloudSyncedAt: Timestamp.fromDate(new Date(t2)),
+      },
+      softDeleteDoc: null,
+    },
+    {
+      path: paths.settings(ownerA),
+      createDoc: settings(ownerA, { revision: 1, updatedAt: t1 }),
+      updateDocData: {
+        ...settings(ownerA, { theme: 'dark', revision: 2, updatedAt: t2 }),
+        cloudSyncedAt: Timestamp.fromDate(new Date(t2)),
+      },
+      softDeleteDoc: null,
+    },
+    {
+      path: paths.semester(ownerA, 'sem-4'),
+      createDoc: semester(ownerA, 'sem-4', { revision: 1, createdAt: t1, updatedAt: t1 }),
+      updateDocData: {
+        ...semester(ownerA, 'sem-4', { name: 'Sem 4 Updated', revision: 2, createdAt: t1, updatedAt: t2 }),
+        cloudSyncedAt: Timestamp.fromDate(new Date(t2)),
+      },
+      softDeleteDoc: {
+        ...semester(ownerA, 'sem-4', { name: '', revision: 3, createdAt: t1, updatedAt: t3, deletedAt: t3 }),
+        cloudSyncedAt: Timestamp.fromDate(new Date(t3)),
+      },
+    },
+    {
+      path: paths.subject(ownerA, 'subject-4a'),
+      createDoc: subject(ownerA, { revision: 1, createdAt: t1, updatedAt: t1 }),
+      updateDocData: {
+        ...subject(ownerA, { name: 'Adv Algorithms', revision: 2, createdAt: t1, updatedAt: t2 }),
+        cloudSyncedAt: Timestamp.fromDate(new Date(t2)),
+      },
+      softDeleteDoc: {
+        ...subject(ownerA, { semesterId: '', name: '', revision: 3, createdAt: t1, updatedAt: t3, deletedAt: t3 }),
+        cloudSyncedAt: Timestamp.fromDate(new Date(t3)),
+      },
+    },
+    {
+      path: paths.slot(ownerA, 'slot-4a'),
+      createDoc: timetableSlot(ownerA, { revision: 1, createdAt: t1, updatedAt: t1 }),
+      updateDocData: {
+        ...timetableSlot(ownerA, { room: 'B-202', revision: 2, createdAt: t1, updatedAt: t2 }),
+        cloudSyncedAt: Timestamp.fromDate(new Date(t2)),
+      },
+      softDeleteDoc: {
+        ...timetableSlot(ownerA, { semesterId: '', subjectId: '', revision: 3, createdAt: t1, updatedAt: t3, deletedAt: t3 }),
+        cloudSyncedAt: Timestamp.fromDate(new Date(t3)),
+      },
+    },
+    {
+      path: paths.attendance(ownerA),
+      createDoc: attendance(ownerA, { revision: 1, baseRevision: 1, createdAt: t1, updatedAt: t1 }),
+      updateDocData: {
+        ...attendance(ownerA, { status: 'ABSENT', revision: 2, baseRevision: 2, createdAt: t1, updatedAt: t2 }),
+        cloudSyncedAt: Timestamp.fromDate(new Date(t2)),
+      },
+      softDeleteDoc: {
+        ...attendance(ownerA, {
+          status: 'NOT_MARKED',
+          revision: 3,
+          baseRevision: 3,
+          createdAt: t1,
+          updatedAt: t3,
+          deletedAt: t3,
+        }),
+        cloudSyncedAt: Timestamp.fromDate(new Date(t3)),
+      },
+    },
+    {
+      path: paths.holiday(ownerA, 'holiday-4a'),
+      createDoc: holiday(ownerA, { revision: 1, createdAt: t1, updatedAt: t1 }),
+      updateDocData: {
+        ...holiday(ownerA, { title: 'Updated Holiday', revision: 2, createdAt: t1, updatedAt: t2 }),
+        cloudSyncedAt: Timestamp.fromDate(new Date(t2)),
+      },
+      softDeleteDoc: {
+        ...holiday(ownerA, { semesterId: '', date: '', title: '', revision: 3, createdAt: t1, updatedAt: t3, deletedAt: t3 }),
+        cloudSyncedAt: Timestamp.fromDate(new Date(t3)),
+      },
+    },
+    {
+      path: paths.exception(ownerA, 'exception-4a'),
+      createDoc: exception(ownerA, { revision: 1, createdAt: t1, updatedAt: t1 }),
+      updateDocData: {
+        ...exception(ownerA, { reason: 'Moved', revision: 2, createdAt: t1, updatedAt: t2 }),
+        cloudSyncedAt: Timestamp.fromDate(new Date(t2)),
+      },
+      softDeleteDoc: {
+        ...exception(ownerA, { semesterId: '', date: '', revision: 3, createdAt: t1, updatedAt: t3, deletedAt: t3 }),
+        cloudSyncedAt: Timestamp.fromDate(new Date(t3)),
+      },
+    },
+  ];
+
+  for (const item of entries) {
+    const refA = doc(dbA, item.path);
+    const refB = doc(dbB, item.path);
+    await assertSucceeds(setDoc(refA, item.createDoc));
+    const readBack = await assertSucceeds(getDoc(refA));
+    assert.equal(readBack.exists(), true);
+    await assertFails(getDoc(refB));
+    await assertSucceeds(setDoc(refA, item.updateDocData, { merge: true }));
+    await assertFails(
+      setDoc(
+        refA,
+        {
+          ...item.createDoc,
+          revision: 1,
+          updatedAt: t3,
+          cloudSyncedAt: Timestamp.fromDate(new Date(t3)),
+        },
+        { merge: true },
+      ),
+    );
+    if (item.softDeleteDoc) {
+      await assertSucceeds(setDoc(refA, item.softDeleteDoc, { merge: true }));
+    }
+  }
+
+  await assertFails(
+    setDoc(
+      doc(dbA, paths.slot(ownerA, 'slot-empty-time')),
+      timetableSlot(ownerA, { id: 'slot-empty-time', startTime: '', endTime: '' }),
+    ),
+  );
+  await assertFails(
+    setDoc(
+      doc(dbA, paths.attendance(ownerA, '2025-04-22', 'slot-4a')),
+      attendance(ownerA, { date: '2025-04-22', startTime: '', endTime: '' }),
+    ),
+  );
+});

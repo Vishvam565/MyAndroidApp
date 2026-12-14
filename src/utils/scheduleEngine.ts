@@ -79,37 +79,132 @@ export interface ScheduleFilterOptions {
   batch?: string;
 }
 
-function norm(value: string | undefined): string {
-  return (value ?? "").trim().toUpperCase();
+export function normalizeSlotType(value: string | null | undefined): SlotType {
+  const normalized = (value ?? "").trim().toLowerCase();
+  if (
+    normalized === "lab" ||
+    normalized === "practical" ||
+    normalized === "pr" ||
+    normalized === "workshop"
+  ) {
+    return "lab";
+  }
+  if (normalized === "tutorial" || normalized === "tut") {
+    return "tutorial";
+  }
+  return "lecture";
 }
 
-function isSlotInSemester(
-  slot: TimetableSlot,
-  dateISO: ISODateString,
-  semesterById: ReadonlyMap<string, Semester>,
+function cleanCohortToken(raw: string, kind: "division" | "batch"): string {
+  const trimmed = raw.trim().toUpperCase();
+  const strippedPrefix =
+    kind === "division"
+      ? trimmed.replace(/^(?:DIVISION|DIV)\s*[-:.]?\s*/i, "")
+      : trimmed.replace(/^(?:BATCH|GROUP|GRP)\s*[-:.]?\s*/i, "");
+  return strippedPrefix.replace(/[\s_-]+/g, "");
+}
+
+function splitCohortTokens(
+  value: string | undefined,
+  kind: "division" | "batch",
+): string[] {
+  if (!value) return [];
+  return value
+    .split(/[/,&+|]+/)
+    .map((part) => cleanCohortToken(part, kind))
+    .filter(Boolean);
+}
+
+function splitBatchPrefixDigits(
+  token: string,
+): { digits: string; core: string } | null {
+  const withPrefix = /^(\d{1,2})([A-Z]+\d+[A-Z]?)$/.exec(token);
+  if (withPrefix) {
+    return { digits: withPrefix[1]!, core: withPrefix[2]! };
+  }
+  const coreOnly = /^([A-Z]+\d+[A-Z]?)$/.exec(token);
+  if (coreOnly) {
+    return { digits: "", core: coreOnly[1]! };
+  }
+  return null;
+}
+
+function batchTokenMatches(
+  slotToken: string,
+  filterToken: string,
+  divisionContext: string,
 ): boolean {
-  const semester = semesterById.get(slot.semesterId);
-  // Keep legacy slots visible when their semester record is unavailable.
-  return (
-    !semester || (dateISO >= semester.startDate && dateISO <= semester.endDate)
-  );
+  if (slotToken === "ALL" || filterToken === "ALL") return true;
+  if (slotToken === filterToken) return true;
+
+  const slotParts = splitBatchPrefixDigits(slotToken);
+  const filterParts = splitBatchPrefixDigits(filterToken);
+
+  if (slotParts && filterParts && slotParts.core === filterParts.core) {
+    if (
+      slotParts.digits === filterParts.digits ||
+      slotParts.digits === "" ||
+      filterParts.digits === ""
+    ) {
+      return true;
+    }
+  }
+
+  if (divisionContext) {
+    if (
+      /^\d{1,2}$/.test(filterToken) &&
+      (slotToken === `${divisionContext}${filterToken}` ||
+        slotParts?.core === `${divisionContext}${filterToken}`)
+    ) {
+      return true;
+    }
+    if (
+      /^\d{1,2}$/.test(slotToken) &&
+      (filterToken === `${divisionContext}${slotToken}` ||
+        filterParts?.core === `${divisionContext}${slotToken}`)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 export function slotMatchesCohortFilter(
   slot: Pick<TimetableSlot, "division" | "batch">,
   filters: ScheduleFilterOptions,
 ): boolean {
-  const filterDiv = norm(filters.division);
-  const filterBatch = norm(filters.batch);
+  const filterDivTokens = splitCohortTokens(filters.division, "division").filter(
+    (token) => token !== "ALL",
+  );
+  const filterBatchTokens = splitCohortTokens(filters.batch, "batch").filter(
+    (token) => token !== "ALL",
+  );
 
-  if (filterDiv && filterDiv !== "ALL") {
-    const slotDiv = norm(slot.division);
-    if (slotDiv && slotDiv !== filterDiv) return false;
+  if (filterDivTokens.length > 0) {
+    const slotDivTokens = splitCohortTokens(slot.division, "division");
+    if (
+      slotDivTokens.length > 0 &&
+      !slotDivTokens.includes("ALL") &&
+      !slotDivTokens.some((slotToken) => filterDivTokens.includes(slotToken))
+    ) {
+      return false;
+    }
   }
 
-  if (filterBatch && filterBatch !== "ALL") {
-    const slotBatch = norm(slot.batch);
-    if (slotBatch && slotBatch !== filterBatch) return false;
+  if (filterBatchTokens.length > 0) {
+    const slotBatchTokens = splitCohortTokens(slot.batch, "batch");
+    const divisionContext = filterDivTokens[0] ?? "";
+    if (
+      slotBatchTokens.length > 0 &&
+      !slotBatchTokens.some((slotToken) =>
+        filterBatchTokens.some((filterToken) =>
+          batchTokenMatches(slotToken, filterToken, divisionContext),
+        ),
+      )
+    ) {
+      return false;
+    }
   }
 
   return true;
@@ -123,15 +218,30 @@ export function extractScheduleFilterOptions(slots: readonly TimetableSlot[]): {
   const batches = new Set<string>();
 
   for (const slot of slots) {
-    if (slot.division?.trim())
-      divisions.add(slot.division.trim().toUpperCase());
-    if (slot.batch?.trim()) batches.add(slot.batch.trim().toUpperCase());
+    for (const divToken of splitCohortTokens(slot.division, "division")) {
+      if (divToken !== "ALL") divisions.add(divToken);
+    }
+    for (const batchToken of splitCohortTokens(slot.batch, "batch")) {
+      if (batchToken !== "ALL") batches.add(batchToken);
+    }
   }
 
   return {
     divisions: Array.from(divisions).sort(),
     batches: Array.from(batches).sort(),
   };
+}
+
+function isSlotInSemester(
+  slot: TimetableSlot,
+  dateISO: ISODateString,
+  semesterById: ReadonlyMap<string, Semester>,
+): boolean {
+  const semester = semesterById.get(slot.semesterId);
+  // Keep legacy slots visible when their semester record is unavailable.
+  return (
+    !semester || (dateISO >= semester.startDate && dateISO <= semester.endDate)
+  );
 }
 
 function classifyPeriodStatus(
@@ -256,7 +366,7 @@ export function buildDailySchedule(params: {
       nowMinutes,
     );
     const status: DailyClassStatus = isCancelled ? "cancelled" : baseStatus;
-    const slotType = exception?.slotType ?? slot.slotType ?? "lecture";
+    const slotType = normalizeSlotType(exception?.slotType ?? slot.slotType);
 
     rawClasses.push({
       kind: "class",
@@ -314,7 +424,7 @@ export function buildDailySchedule(params: {
       nowMinutes,
     );
     const status: DailyClassStatus = holiday ? "cancelled" : baseStatus;
-    const slotType = extra.slotType ?? "lecture";
+    const slotType = normalizeSlotType(extra.slotType);
 
     rawClasses.push({
       kind: "class",
@@ -345,9 +455,17 @@ export function buildDailySchedule(params: {
     });
   }
 
-  const classes = [...rawClasses].sort((a, b) =>
-    a.startTime.localeCompare(b.startTime),
-  );
+  const classes = [...rawClasses].sort((a, b) => {
+    const startDiff =
+      (parseTimeToMinutes(a.startTime) ?? 0) -
+      (parseTimeToMinutes(b.startTime) ?? 0);
+    if (startDiff !== 0) return startDiff;
+    const endDiff =
+      (parseTimeToMinutes(a.endTime) ?? 0) -
+      (parseTimeToMinutes(b.endTime) ?? 0);
+    if (endDiff !== 0) return endDiff;
+    return a.id.localeCompare(b.id);
+  });
   const items: DailyTimelineItem[] = [];
   const freePeriods: DailyFreePeriodItem[] = [];
 

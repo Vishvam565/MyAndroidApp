@@ -1,17 +1,17 @@
 import { Image } from "expo-image";
-import React, { useEffect } from "react";
+import React, { useCallback, useEffect, useRef } from "react";
 import { StyleSheet, useWindowDimensions, View } from "react-native";
 import Animated, {
   cancelAnimation,
   Easing,
   interpolate,
-  runOnJS,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
   withTiming,
   type SharedValue,
 } from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 
 import { useAppPalette } from "@/constants/palette";
 
@@ -83,13 +83,24 @@ export function AnimatedSplashOverlay({
   const { width, height } = useWindowDimensions();
   const reduceMotion = useReducedMotion();
   const progress = useSharedValue(0);
+  const mountedRef = useRef(true);
+  const finishedRef = useRef(false);
   const dark = palette.mode === "dark";
   const logoSize = Math.max(220, Math.min(width - 40, height * 0.43, 360));
 
+  const completeIntro = useCallback(() => {
+    if (!mountedRef.current || finishedRef.current) return;
+    finishedRef.current = true;
+    onFinished();
+  }, [onFinished]);
+
   useEffect(() => {
+    mountedRef.current = true;
     if (reduceMotion) {
-      onFinished();
-      return;
+      completeIntro();
+      return () => {
+        mountedRef.current = false;
+      };
     }
 
     progress.value = 0;
@@ -97,12 +108,17 @@ export function AnimatedSplashOverlay({
       1,
       { duration: INTRO_DURATION_MS, easing: Easing.linear },
       (finished) => {
-        if (finished) runOnJS(onFinished)();
+        if (finished) {
+          scheduleOnRN(completeIntro);
+        }
       },
     );
 
-    return () => cancelAnimation(progress);
-  }, [onFinished, progress, reduceMotion]);
+    return () => {
+      mountedRef.current = false;
+      cancelAnimation(progress);
+    };
+  }, [completeIntro, progress, reduceMotion]);
 
   const backgroundStyle = useAnimatedStyle(() => ({
     opacity: interpolate(progress.value, [0, 0.16, 0.78, 1], [0, 1, 1, 0]),

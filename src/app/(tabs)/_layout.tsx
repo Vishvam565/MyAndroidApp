@@ -3,7 +3,7 @@ import { Tabs } from "expo-router";
 import React from "react";
 
 import { FloatingTabBar } from "@/components/FloatingTabBar";
-import { ThemeToggleButton } from "@/components/ThemeToggleButton";
+import { HeaderActions } from "@/components/HeaderActions";
 import { useAppPalette } from "@/constants/palette";
 
 function TabIcon({
@@ -37,7 +37,7 @@ export default function TabsLayout() {
         },
         headerTintColor: p.text,
         headerTitleStyle: { fontWeight: "700", color: p.text },
-        headerRight: () => <ThemeToggleButton />,
+        headerRight: () => <HeaderActions />,
         headerShadowVisible: false,
       }}
     >

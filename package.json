@@ -44,7 +44,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "test": "vitest run && node --import ./scripts/registerTsExtensionLoader.mjs --test scripts/authValidation.test.mjs scripts/dailySchedule.test.mjs scripts/syncEngine.test.mjs scripts/themePreference.test.mjs scripts/timetableParser.test.mjs",
+    "test": "vitest run && node --import ./scripts/registerTsExtensionLoader.mjs --test scripts/authValidation.test.mjs scripts/dailySchedule.test.mjs scripts/notificationCenter.test.mjs scripts/syncEngine.test.mjs scripts/themePreference.test.mjs scripts/timetableParser.test.mjs",
     "test:reports": "vitest run src/services/attendanceReportPdf.test.ts",
     "test:firestore-rules": "firebase emulators:exec --only firestore --project attendanceos-rules-test --config firebase.rules-test.json \"node --test scripts/firestoreRules.test.mjs\""
   },

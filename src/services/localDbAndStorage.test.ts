@@ -3,10 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   clearOwnerLocalData,
+  computeSyncCounters,
   EMPTY_APP_STATE,
   loadLocalState,
+  loadOutboxItems,
+  requeueFailedOutboxItems,
   replaceMergedLocalState,
   saveLocalState,
+  upsertOutboxFailures,
 } from '@/services/localDb';
 import { buildBackupPayload, parseBackupJson } from '@/services/storage';
 import type { AppPersistedState } from '@/types/domain';
@@ -103,5 +107,103 @@ describe('localDb caching, corruption guard, and backup serialization', () => {
 
     expect(parseBackupJson('{bad-json').isValid).toBe(false);
     expect(parseBackupJson(JSON.stringify({ format: 'wrong' })).isValid).toBe(false);
+  });
+
+  it('preserves createdAt and bumps revision monotonically on offline edits across collections, and tracks failed dirty writes in pending counters', async () => {
+    const uid = 'uid-sync-counter-test';
+    await clearOwnerLocalData(uid);
+
+    const createdAt = '2026-12-01T08:00:00.000Z';
+    const baseState: AppPersistedState = {
+      ...EMPTY_APP_STATE,
+      semesters: [
+        {
+          id: 'sem-5',
+          name: 'Semester 5',
+          startDate: '2026-07-01',
+          endDate: '2026-12-31',
+          isActive: true,
+          createdAt,
+          updatedAt: '2026-12-01T08:00:00.000Z',
+          revision: 3,
+        },
+      ],
+      holidays: [
+        {
+          id: 'hol-1',
+          semesterId: 'sem-5',
+          date: '2026-12-25',
+          title: 'Holiday',
+          createdAt,
+          updatedAt: '2026-12-01T08:00:00.000Z',
+          revision: 4,
+        },
+      ],
+    };
+
+    const saved1 = await saveLocalState(uid, EMPTY_APP_STATE, baseState, {
+      queueOutbox: true,
+    });
+    expect(saved1.semesters[0]?.revision).toBe(3);
+    expect(saved1.holidays[0]?.revision).toBe(4);
+
+    // Simulate an update that accidentally tried to alter createdAt and send revision: 1
+    const saved2 = await saveLocalState(
+      uid,
+      saved1,
+      {
+        ...saved1,
+        holidays: [
+          {
+            ...saved1.holidays[0],
+            title: 'Updated Holiday',
+            createdAt: '2026-12-13T00:00:00.000Z',
+            updatedAt: '2026-12-13T01:00:00.000Z',
+            revision: 1,
+          },
+        ],
+      },
+      { queueOutbox: true },
+    );
+
+    expect(saved2.holidays[0]?.createdAt).toBe(createdAt);
+    expect(saved2.holidays[0]?.revision).toBe(5);
+
+    const outboxAfterSave = await loadOutboxItems(uid);
+    const countersBeforeFailure = computeSyncCounters(outboxAfterSave, saved2);
+    expect(countersBeforeFailure.pendingCount).toBeGreaterThan(0);
+
+    // Record a failed reconciled dirty write that was not originally in the outbox
+    await upsertOutboxFailures(
+      uid,
+      [
+        {
+          collection: 'exceptions',
+          docId: 'exc-1',
+          operation: 'upsert',
+          payload: { id: 'exc-1', semesterId: 'sem-5', date: '2026-12-14', type: 'cancelled' },
+          clientUpdatedAt: '2026-12-13T02:00:00.000Z',
+          revision: 2,
+        },
+      ],
+      {
+        errorMessage: 'Cloud rejected write (permission-denied).',
+        permanent: true,
+        nextRetryAt: null,
+      },
+    );
+
+    const outboxAfterFailure = await loadOutboxItems(uid);
+    const countersWithFailure = computeSyncCounters(outboxAfterFailure, saved2);
+    expect(countersWithFailure.failedPermanentCount).toBe(1);
+    expect(countersWithFailure.pendingCount).toBe(outboxAfterFailure.length);
+
+    await requeueFailedOutboxItems(uid);
+    const requeued = await loadOutboxItems(uid);
+    const failedEntry = requeued.find((i) => i.docId === 'exc-1');
+    expect(failedEntry?.status).toBe('pending');
+    expect(failedEntry?.attempts).toBe(0);
+
+    await clearOwnerLocalData(uid);
   });
 });

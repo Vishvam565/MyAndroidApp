@@ -34,6 +34,7 @@ import {
 import {
   claimLocalDataForUser,
   clearOwnerLocalData,
+  computeSyncCounters,
   enqueueSlotWrite,
   getInstallDeviceId,
   getLastSyncTimestamp,
@@ -41,8 +42,10 @@ import {
   loadConflictBackups,
   loadHolidaySnapshots,
   loadLocalState,
+  loadNotificationPreferences,
   loadOutboxItems,
   loadUnresolvedConflicts,
+  loadUserNotifications,
   loadThemePreference,
   LOCAL_OWNER_UID,
   removeUnresolvedConflict,
@@ -50,8 +53,21 @@ import {
   saveConflictResolutionBackup,
   saveHolidaySnapshots,
   saveLocalState,
+  saveNotificationPreferences,
   saveThemePreference,
+  saveUserNotifications,
 } from "@/services/localDb";
+import {
+  clearAllNotifications,
+  countUnreadNotifications,
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  deleteNotificationById,
+  evaluateGenuineNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+  upsertNotification,
+  type CreateNotificationInput,
+} from "@/services/notificationEngine";
 import { DEFAULT_APP_STATE } from "@/services/storage";
 import {
   getAttendanceDedupKey,
@@ -72,6 +88,7 @@ import {
   type HolidayImpactPreview,
 } from "@/utils/holidayEngine";
 import type {
+  AppNotification,
   AppPersistedState,
   AppSettings,
   AttendanceRecord,
@@ -79,6 +96,7 @@ import type {
   ConflictResolutionBackup,
   DayOfWeek,
   ISODateString,
+  NotificationPreferences,
   ParsedTimetableRecord,
   RecordConflictItem,
   Semester,
@@ -99,7 +117,8 @@ import {
   buildAttendanceWarnings,
   type AttendanceWarningItem,
 } from "@/utils/attendanceWarnings";
-import { getTodayISODate, shiftISODate } from "@/utils/date";
+import { getTodayISODate, parseISODateLocal, shiftISODate } from "@/utils/date";
+import { buildDailySchedule } from "@/utils/scheduleEngine";
 
 interface AddSlotInput {
   subjectId?: string;
@@ -129,6 +148,17 @@ interface AttendanceContextValue {
   conflicts: RecordConflictItem[];
   conflictBackups: ConflictResolutionBackup[];
   isFirebaseAvailable: boolean;
+  notifications: AppNotification[];
+  unreadNotificationCount: number;
+  notificationPreferences: NotificationPreferences;
+  markNotificationAsRead: (id: string) => void;
+  markAllNotificationsAsRead: () => void;
+  deleteNotification: (id: string) => void;
+  clearNotifications: () => void;
+  updateNotificationPreferences: (
+    partial: Partial<NotificationPreferences>,
+  ) => void;
+  emitNotification: (input: Omit<CreateNotificationInput, "userId">) => void;
   saveProfile: (
     input: StudentProfileInput,
     completeOnboarding?: boolean,
@@ -256,19 +286,113 @@ export function AttendanceProvider({
   const [conflictsResolved, setConflictsResolved] = useState(0);
   const [lastSyncError, setLastSyncError] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [notificationPreferences, setNotificationPreferences] =
+    useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFERENCES);
 
   const skipNextSaveRef = useRef(true);
   const prevPersistedStateRef = useRef<AppPersistedState>(DEFAULT_APP_STATE);
   const ownerUidRef = useRef<string>(LOCAL_OWNER_UID);
   const isOnlineRef = useRef<boolean>(true);
+  const hasCheckedNetworkRef = useRef<boolean>(false);
+  const pendingCountRef = useRef<number>(0);
+  const lastSyncErrorRef = useRef<string | null>(null);
   const debounceSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
   const inFlightInteractiveAuthUidRef = useRef<string | null>(null);
+  const lastResumeSyncAtRef = useRef<number>(0);
   const attWatermarksRef = useRef<Record<string, AttendanceWatermarkEntry>>({});
   const holidaySnapshotsRef = useRef<Record<string, HolidayAttendanceSnapshot>>({});
+  const notificationsRef = useRef<AppNotification[]>([]);
+  const notificationPrefsRef = useRef<NotificationPreferences>(
+    DEFAULT_NOTIFICATION_PREFERENCES,
+  );
 
   const ownerUid = authUser?.uid ?? LOCAL_OWNER_UID;
+
+  const setNotificationsStateAndPersist = useCallback(
+    (uid: string, nextList: AppNotification[]) => {
+      notificationsRef.current = nextList;
+      if (ownerUidRef.current === uid) {
+        setNotifications(nextList);
+      }
+      void enqueueSlotWrite(`notif:${uid}`, () =>
+        saveUserNotifications(uid, nextList),
+      ).catch((err) => {
+        console.warn("Failed to persist notifications:", err);
+      });
+    },
+    [],
+  );
+
+  const emitNotification = useCallback(
+    (input: Omit<CreateNotificationInput, "userId">) => {
+      const uid = ownerUidRef.current;
+      const res = upsertNotification(
+        notificationsRef.current,
+        { ...input, userId: uid },
+        notificationPrefsRef.current,
+      );
+      if (res.changed) {
+        setNotificationsStateAndPersist(uid, res.next);
+      }
+    },
+    [setNotificationsStateAndPersist],
+  );
+
+  const markNotificationAsRead = useCallback(
+    (id: string) => {
+      const uid = ownerUidRef.current;
+      const res = markNotificationRead(notificationsRef.current, id);
+      if (res.changed) {
+        setNotificationsStateAndPersist(uid, res.next);
+      }
+    },
+    [setNotificationsStateAndPersist],
+  );
+
+  const markAllNotificationsAsRead = useCallback(() => {
+    const uid = ownerUidRef.current;
+    const res = markAllNotificationsRead(notificationsRef.current);
+    if (res.changed) {
+      setNotificationsStateAndPersist(uid, res.next);
+    }
+  }, [setNotificationsStateAndPersist]);
+
+  const deleteNotification = useCallback(
+    (id: string) => {
+      const uid = ownerUidRef.current;
+      const res = deleteNotificationById(notificationsRef.current, id);
+      if (res.changed) {
+        setNotificationsStateAndPersist(uid, res.next);
+      }
+    },
+    [setNotificationsStateAndPersist],
+  );
+
+  const clearNotifications = useCallback(() => {
+    const uid = ownerUidRef.current;
+    setNotificationsStateAndPersist(uid, clearAllNotifications());
+  }, [setNotificationsStateAndPersist]);
+
+  const updateNotificationPreferences = useCallback(
+    (partial: Partial<NotificationPreferences>) => {
+      const uid = ownerUidRef.current;
+      const nextPrefs: NotificationPreferences = {
+        ...notificationPrefsRef.current,
+        ...partial,
+      };
+      notificationPrefsRef.current = nextPrefs;
+      setNotificationPreferences(nextPrefs);
+      void enqueueSlotWrite(`notifprefs:${uid}`, () =>
+        saveNotificationPreferences(uid, nextPrefs),
+      ).catch((err) => {
+        console.warn("Failed to persist notification preferences:", err);
+      });
+    },
+    [],
+  );
 
   const setThemePreference = useCallback((preference: ThemePreference) => {
     setThemePreferenceState(preference);
@@ -282,32 +406,36 @@ export function AttendanceProvider({
     isOnlineRef.current = isOnline;
   }, [ownerUid, isOnline]);
 
-  const refreshSyncCounters = useCallback(async (uid: string) => {
-    if (uid === LOCAL_OWNER_UID) {
-      setPendingCount(0);
-      setFailedPermanentCount(0);
-      setConflicts([]);
-      setConflictBackups([]);
-      return;
-    }
-    const [items, unresolved, backups, watermarks, holSnaps] = await Promise.all([
-      loadOutboxItems(uid),
-      loadUnresolvedConflicts(uid),
-      loadConflictBackups(uid),
-      loadAttendanceWatermarks(uid),
-      loadHolidaySnapshots(uid),
-    ]);
-    attWatermarksRef.current = watermarks;
-    holidaySnapshotsRef.current = holSnaps;
-    setPendingCount(
-      items.filter((i) => i.status !== "failed_permanent").length,
-    );
-    setFailedPermanentCount(
-      items.filter((i) => i.status === "failed_permanent").length,
-    );
-    setConflicts(unresolved.filter(isTrueDivergentConflict));
-    setConflictBackups(backups);
-  }, []);
+  const refreshSyncCounters = useCallback(
+    async (uid: string, stateSnapshot?: AppPersistedState) => {
+      if (uid === LOCAL_OWNER_UID) {
+        setPendingCount(0);
+        setFailedPermanentCount(0);
+        setConflicts([]);
+        setConflictBackups([]);
+        return;
+      }
+      const [items, unresolved, backups, watermarks, holSnaps] = await Promise.all([
+        loadOutboxItems(uid),
+        loadUnresolvedConflicts(uid),
+        loadConflictBackups(uid),
+        loadAttendanceWatermarks(uid),
+        loadHolidaySnapshots(uid),
+      ]);
+      attWatermarksRef.current = watermarks;
+      holidaySnapshotsRef.current = holSnaps;
+      const counters = computeSyncCounters(
+        items,
+        stateSnapshot ?? prevPersistedStateRef.current,
+      );
+      pendingCountRef.current = counters.pendingCount;
+      setPendingCount(counters.pendingCount);
+      setFailedPermanentCount(counters.failedPermanentCount);
+      setConflicts(unresolved.filter(isTrueDivergentConflict));
+      setConflictBackups(backups);
+    },
+    [],
+  );
 
   const persistHolidaySnapshotsSafely = useCallback(
     (nextSnapshots: Record<string, HolidayAttendanceSnapshot>) => {
@@ -334,6 +462,9 @@ export function AttendanceProvider({
       }
 
       setIsSyncing(true);
+      const hadPendingOrError =
+        pendingCountRef.current > 0 || Boolean(lastSyncErrorRef.current);
+      lastSyncErrorRef.current = null;
       setLastSyncError(null);
       setAuthRequired(false);
       try {
@@ -351,9 +482,14 @@ export function AttendanceProvider({
           prevPersistedStateRef.current = res.mergedState;
           setState(holRecon.nextState);
         } else {
-          skipNextSaveRef.current = true;
-          prevPersistedStateRef.current = res.mergedState;
-          setState(res.mergedState);
+          const unchanged =
+            JSON.stringify(prevPersistedStateRef.current) ===
+            JSON.stringify(res.mergedState);
+          if (!unchanged) {
+            skipNextSaveRef.current = true;
+            prevPersistedStateRef.current = res.mergedState;
+            setState(res.mergedState);
+          }
         }
         setIsStartupProfileResolved(true);
         setLastSyncedAt(res.syncedAt);
@@ -361,24 +497,49 @@ export function AttendanceProvider({
         if (res.conflictsResolved > 0) {
           setConflictsResolved((prev) => prev + res.conflictsResolved);
         }
-        await refreshSyncCounters(uid);
+        await refreshSyncCounters(uid, res.mergedState);
+        if (hadPendingOrError) {
+          emitNotification({
+            id: `sync-ok-${getTodayISODate()}`,
+            title: "Cloud Sync Complete",
+            message: "Your attendance and timetable records are synchronized.",
+            category: "sync",
+            actionRoute: "/(tabs)/profile",
+            priority: "low",
+            reNotifyIfChanged: true,
+          });
+        }
       } catch (err) {
         if (ownerUidRef.current !== uid) return;
         if (err instanceof SyncAuthRequiredError) {
           setAuthRequired(true);
         }
-        setLastSyncError(
-          err instanceof Error ? err.message : "Cloud sync failed.",
+        const errMsg = err instanceof Error ? err.message : "Cloud sync failed.";
+        lastSyncErrorRef.current = errMsg;
+        setLastSyncError(errMsg);
+        emitNotification({
+          id: `sync-err-${getTodayISODate()}`,
+          title:
+            err instanceof SyncAuthRequiredError
+              ? "Cloud Sync Sign-In Required"
+              : "Cloud Sync Failed",
+          message: errMsg,
+          category: err instanceof SyncAuthRequiredError ? "security" : "sync",
+          actionRoute: "/(tabs)/profile",
+          priority: "high",
+          reNotifyIfChanged: true,
+        });
+        setIsStartupProfileResolved(
+          Boolean(prevPersistedStateRef.current.profile?.onboardingCompleted),
         );
-        setIsStartupProfileResolved(false);
-        await refreshSyncCounters(uid);
+        await refreshSyncCounters(uid, prevPersistedStateRef.current);
       } finally {
         if (ownerUidRef.current === uid) {
           setIsSyncing(false);
         }
       }
     },
-    [persistHolidaySnapshotsSafely, refreshSyncCounters],
+    [emitNotification, persistHolidaySnapshotsSafely, refreshSyncCounters],
   );
 
   const syncNow = useCallback(
@@ -430,15 +591,46 @@ export function AttendanceProvider({
         if (!active) return;
         const online = isNetworkOnline(net);
         isOnlineRef.current = online;
+        hasCheckedNetworkRef.current = true;
         setIsOnline(online);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!active) return;
+        hasCheckedNetworkRef.current = true;
+        console.warn("[Network] Initial network state check failed:", err);
+      });
 
     const sub = Network.addNetworkStateListener((net) => {
+      if (!active) return;
       const online = isNetworkOnline(net);
-      const wasOffline = !isOnlineRef.current;
+      const wasOnline = isOnlineRef.current;
+      const wasOffline = !wasOnline;
       isOnlineRef.current = online;
       setIsOnline(online);
+      if (hasCheckedNetworkRef.current && ownerUidRef.current !== LOCAL_OWNER_UID) {
+        if (wasOnline && !online) {
+          emitNotification({
+            id: `net-offline-${getTodayISODate()}`,
+            title: "Offline Mode Active",
+            message: "Changes are saved safely on this device and will sync when you are back online.",
+            category: "sync",
+            actionRoute: "/(tabs)/profile",
+            priority: "normal",
+            reNotifyIfChanged: true,
+          });
+        } else if (wasOffline && online) {
+          emitNotification({
+            id: `net-online-${getTodayISODate()}`,
+            title: "Connection Restored",
+            message: "Back online. Checking pending updates with Cloud Firestore.",
+            category: "sync",
+            actionRoute: "/(tabs)/profile",
+            priority: "low",
+            reNotifyIfChanged: true,
+          });
+        }
+      }
+      hasCheckedNetworkRef.current = true;
       if (online && wasOffline && ownerUidRef.current !== LOCAL_OWNER_UID) {
         void syncForUser(ownerUidRef.current, { includeExhausted: true });
       }
@@ -446,9 +638,9 @@ export function AttendanceProvider({
 
     return () => {
       active = false;
-      sub.remove();
+      sub?.remove?.();
     };
-  }, [syncForUser]);
+  }, [emitNotification, syncForUser]);
 
   useEffect(() => {
     let active = true;
@@ -501,20 +693,36 @@ export function AttendanceProvider({
             await claimLocalDataForUser(user.uid);
           }
 
-          const [loaded, lastSync, outbox, unresolved, backups, watermarks, holSnaps, storedTheme] =
-            await Promise.all([
-              loadLocalState(nextUid),
-              getLastSyncTimestamp(nextUid),
-              loadOutboxItems(nextUid),
-              loadUnresolvedConflicts(nextUid),
-              loadConflictBackups(nextUid),
-              loadAttendanceWatermarks(nextUid),
-              loadHolidaySnapshots(nextUid),
-              loadThemePreference(),
-            ]);
+          const [
+            loaded,
+            lastSync,
+            outbox,
+            unresolved,
+            backups,
+            watermarks,
+            holSnaps,
+            storedTheme,
+            loadedNotifs,
+            loadedNotifPrefs,
+          ] = await Promise.all([
+            loadLocalState(nextUid),
+            getLastSyncTimestamp(nextUid),
+            loadOutboxItems(nextUid),
+            loadUnresolvedConflicts(nextUid),
+            loadConflictBackups(nextUid),
+            loadAttendanceWatermarks(nextUid),
+            loadHolidaySnapshots(nextUid),
+            loadThemePreference(),
+            loadUserNotifications(nextUid),
+            loadNotificationPreferences(nextUid),
+          ]);
 
           if (!active) return;
           attWatermarksRef.current = watermarks;
+          notificationsRef.current = loadedNotifs;
+          notificationPrefsRef.current = loadedNotifPrefs;
+          setNotifications(loadedNotifs);
+          setNotificationPreferences(loadedNotifPrefs);
           const holRecon = reconcileExistingHolidaysToState(loaded, {
             watermarks,
             snapshots: holSnaps,
@@ -538,12 +746,13 @@ export function AttendanceProvider({
             storedTheme ?? loaded.settings.theme ?? "light",
           );
           setLastSyncedAt(lastSync);
-          setPendingCount(
-            outbox.filter((i) => i.status !== "failed_permanent").length,
-          );
-          setFailedPermanentCount(
-            outbox.filter((i) => i.status === "failed_permanent").length,
-          );
+          const startupCounters = computeSyncCounters(outbox, loaded);
+          setPendingCount(startupCounters.pendingCount);
+          setFailedPermanentCount(startupCounters.failedPermanentCount);
+          const firstPerm = outbox.find((i) => i.status === "failed_permanent");
+          if (firstPerm?.lastError) {
+            setLastSyncError(firstPerm.lastError);
+          }
           setConflicts(unresolved.filter(isTrueDivergentConflict));
           setConflictBackups(backups);
           setIsHydrated(true);
@@ -592,7 +801,7 @@ export function AttendanceProvider({
       .then(async (enriched) => {
         if (ownerUidRef.current !== activeUid) return;
         prevPersistedStateRef.current = enriched;
-        await refreshSyncCounters(activeUid);
+        await refreshSyncCounters(activeUid, enriched);
         if (activeUid !== LOCAL_OWNER_UID && isOnlineRef.current) {
           scheduleDebouncedSync(activeUid);
         }
@@ -603,24 +812,37 @@ export function AttendanceProvider({
   }, [state, isHydrated, refreshSyncCounters, scheduleDebouncedSync]);
 
   useEffect(() => {
+    if (typeof AppState?.addEventListener !== "function") return;
+    let active = true;
     const sub = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active") {
-        const current = getTodayISODate();
-        setTodayISO((prev) => (prev === current ? prev : current));
+      if (!active || nextState !== "active") return;
+      const current = getTodayISODate();
+      setTodayISO((prev) => (prev === current ? prev : current));
 
-        Network.getNetworkStateAsync()
-          .then((net) => {
-            const online = isNetworkOnline(net);
-            isOnlineRef.current = online;
-            setIsOnline(online);
-            if (online && ownerUidRef.current !== LOCAL_OWNER_UID) {
-              void syncForUser(ownerUidRef.current);
-            }
-          })
-          .catch(() => {});
-      }
+      Network.getNetworkStateAsync()
+        .then((net) => {
+          if (!active) return;
+          const online = isNetworkOnline(net);
+          isOnlineRef.current = online;
+          setIsOnline(online);
+          if (
+            online &&
+            ownerUidRef.current !== LOCAL_OWNER_UID &&
+            Date.now() - lastResumeSyncAtRef.current >= 20_000
+          ) {
+            lastResumeSyncAtRef.current = Date.now();
+            void syncForUser(ownerUidRef.current);
+          }
+        })
+        .catch((err) => {
+          if (!active) return;
+          console.warn("[Network] Failed to refresh network state on resume:", err);
+        });
     });
-    return () => sub.remove();
+    return () => {
+      active = false;
+      sub?.remove?.();
+    };
   }, [syncForUser]);
 
   const updateAndPersist = useCallback(
@@ -748,8 +970,20 @@ export function AttendanceProvider({
           slots: [...prev.slots, newSlot],
         };
       });
+      emitNotification({
+        id: `tt-slot-${input.dayOfWeek}-${input.startTime.trim()}`,
+        title:
+          input.slotType === "lab"
+            ? "Practical Slot Added"
+            : "Timetable Updated",
+        message: `${input.subjectName.trim() || input.subjectCode.trim().toUpperCase()} (${input.startTime.trim()}–${input.endTime.trim()}) added to timetable.`,
+        category: input.slotType === "lab" ? "practical" : "timetable",
+        actionRoute: "/(tabs)/timetable",
+        priority: "low",
+        reNotifyIfChanged: true,
+      });
     },
-    [updateAndPersist],
+    [emitNotification, updateAndPersist],
   );
 
   const deleteSlot = useCallback(
@@ -914,8 +1148,17 @@ export function AttendanceProvider({
           slots: nextSlots,
         };
       });
+      emitNotification({
+        id: `tt-import-${getTodayISODate()}`,
+        title: "Timetable Updated",
+        message: `${records.length} verified class slot${records.length === 1 ? "" : "s"} saved to your timetable.`,
+        category: "timetable",
+        actionRoute: "/(tabs)/timetable",
+        priority: "normal",
+        reNotifyIfChanged: true,
+      });
     },
-    [updateAndPersist],
+    [emitNotification, updateAndPersist],
   );
 
   const markAttendance = useCallback(
@@ -1039,8 +1282,29 @@ export function AttendanceProvider({
           attendanceRecords: nextRecords,
         };
       });
+      if (params.status !== "NOT_MARKED") {
+        const label =
+          params.status === "PRESENT"
+            ? "Present"
+            : params.status === "ABSENT"
+              ? "Absent"
+              : "No Class / Cancelled";
+        const subj = params.subjectCode || params.subjectName || "Class";
+        const isLab = params.slotType === "lab";
+        emitNotification({
+          id: `att-mark-${params.dateISO}-${params.slotId}`,
+          title: `${subj} • ${label}`,
+          message: `${isLab ? "Practical" : "Theory"} on ${params.dateISO} updated to ${label}.`,
+          category: isLab ? "practical" : "attendance",
+          actionRoute: "/(tabs)/attendance",
+          relatedSubjectId: params.subjectId,
+          relatedDate: params.dateISO,
+          priority: "low",
+          reNotifyIfChanged: true,
+        });
+      }
     },
-    [updateAndPersist],
+    [emitNotification, updateAndPersist],
   );
 
   const resolveRecordConflict = useCallback(
@@ -1165,8 +1429,18 @@ export function AttendanceProvider({
         persistHolidaySnapshotsSafely(res.nextSnapshots);
         return res.nextState;
       });
+      emitNotification({
+        id: `holiday-mark-${dateISO}`,
+        title: `Holiday Marked: ${title}`,
+        message: `All theory and practical classes on ${dateISO} are marked No Class.`,
+        category: "timetable",
+        actionRoute: "/(tabs)/attendance",
+        relatedDate: dateISO,
+        priority: "normal",
+        reNotifyIfChanged: true,
+      });
     },
-    [persistHolidaySnapshotsSafely, updateAndPersist],
+    [emitNotification, persistHolidaySnapshotsSafely, updateAndPersist],
   );
 
   const editHoliday = useCallback(
@@ -1201,8 +1475,17 @@ export function AttendanceProvider({
         persistHolidaySnapshotsSafely(res.nextSnapshots);
         return res.nextState;
       });
+      emitNotification({
+        id: `holiday-remove-${dateISOOrId}`,
+        title: "Holiday Removed",
+        message: "Scheduled theory and practical sessions were restored.",
+        category: "timetable",
+        actionRoute: "/(tabs)/attendance",
+        priority: "low",
+        reNotifyIfChanged: true,
+      });
     },
-    [persistHolidaySnapshotsSafely, updateAndPersist],
+    [emitNotification, persistHolidaySnapshotsSafely, updateAndPersist],
   );
 
   const toggleHoliday = useCallback(
@@ -1294,6 +1577,10 @@ export function AttendanceProvider({
     await clearOwnerLocalData(activeUid, { preserveLegacyArchive: false });
     attWatermarksRef.current = {};
     holidaySnapshotsRef.current = {};
+    notificationsRef.current = [];
+    notificationPrefsRef.current = DEFAULT_NOTIFICATION_PREFERENCES;
+    setNotifications([]);
+    setNotificationPreferences(DEFAULT_NOTIFICATION_PREFERENCES);
     setPendingCount(0);
     setFailedPermanentCount(0);
     setConflicts([]);
@@ -1319,6 +1606,14 @@ export function AttendanceProvider({
 
       await claimLocalDataForUser(user.uid);
       let current = await loadLocalState(user.uid);
+      const [loadedNotifs, loadedNotifPrefs] = await Promise.all([
+        loadUserNotifications(user.uid),
+        loadNotificationPreferences(user.uid),
+      ]);
+      notificationsRef.current = loadedNotifs;
+      notificationPrefsRef.current = loadedNotifPrefs;
+      setNotifications(loadedNotifs);
+      setNotificationPreferences(loadedNotifPrefs);
       let syncError: string | null = null;
       let profileResolved = Boolean(current.profile?.onboardingCompleted);
 
@@ -1353,13 +1648,21 @@ export function AttendanceProvider({
       setIsStartupProfileResolved(profileResolved || allowProfileSetup);
       setIsHydrated(true);
       await refreshSyncCounters(user.uid);
+      emitNotification({
+        id: `sec-auth-${user.uid}-${getTodayISODate()}`,
+        title: allowProfileSetup ? "Account Created" : "Signed In to Cloud Sync",
+        message: `Signed in as ${user.email || "Student"}. Cloud backup and cross-device sync are active.`,
+        category: "security",
+        actionRoute: "/(tabs)/profile",
+        priority: "normal",
+      });
 
       return {
         hasCompletedProfile: Boolean(current.profile?.onboardingCompleted),
         syncError,
       };
     },
-    [refreshSyncCounters],
+    [emitNotification, refreshSyncCounters],
   );
 
   const signInCloud = useCallback(
@@ -1380,7 +1683,16 @@ export function AttendanceProvider({
 
   const sendCloudPasswordReset = useCallback(async (email: string) => {
     await sendPasswordReset(email);
-  }, []);
+    emitNotification({
+      id: `sec-reset-${getTodayISODate()}`,
+      title: "Password Reset Email Sent",
+      message: `Password reset instructions were sent to ${email}.`,
+      category: "security",
+      actionRoute: "/(tabs)/profile",
+      priority: "normal",
+      reNotifyIfChanged: true,
+    });
+  }, [emitNotification]);
 
   const retryHydration = useCallback(async () => {
     const activeUid = ownerUidRef.current;
@@ -1390,7 +1702,7 @@ export function AttendanceProvider({
       if (activeUid !== LOCAL_OWNER_UID) {
         await claimLocalDataForUser(activeUid);
       }
-      const [loaded, lastSync, outbox, unresolved, backups, watermarks, holSnaps, storedTheme] =
+      const [loaded, lastSync, outbox, unresolved, backups, watermarks, holSnaps, storedTheme, loadedNotifs, loadedNotifPrefs] =
         await Promise.all([
           loadLocalState(activeUid),
           getLastSyncTimestamp(activeUid),
@@ -1400,8 +1712,14 @@ export function AttendanceProvider({
           loadAttendanceWatermarks(activeUid),
           loadHolidaySnapshots(activeUid),
           loadThemePreference(),
+          loadUserNotifications(activeUid),
+          loadNotificationPreferences(activeUid),
         ]);
       attWatermarksRef.current = watermarks;
+      notificationsRef.current = loadedNotifs;
+      notificationPrefsRef.current = loadedNotifPrefs;
+      setNotifications(loadedNotifs);
+      setNotificationPreferences(loadedNotifPrefs);
       holidaySnapshotsRef.current = holSnaps;
       skipNextSaveRef.current = true;
       prevPersistedStateRef.current = loaded;
@@ -1411,12 +1729,13 @@ export function AttendanceProvider({
       setIsStartupProfileResolved(
         activeUid === LOCAL_OWNER_UID || Boolean(loaded.profile?.onboardingCompleted),
       );
-      setPendingCount(
-        outbox.filter((i) => i.status !== "failed_permanent").length,
-      );
-      setFailedPermanentCount(
-        outbox.filter((i) => i.status === "failed_permanent").length,
-      );
+      const ownerCounters = computeSyncCounters(outbox, loaded);
+      setPendingCount(ownerCounters.pendingCount);
+      setFailedPermanentCount(ownerCounters.failedPermanentCount);
+      const firstOwnerPerm = outbox.find((i) => i.status === "failed_permanent");
+      if (firstOwnerPerm?.lastError) {
+        setLastSyncError(firstOwnerPerm.lastError);
+      }
       setConflicts(unresolved.filter(isTrueDivergentConflict));
       setConflictBackups(backups);
       setIsHydrated(true);
@@ -1500,6 +1819,61 @@ export function AttendanceProvider({
     return buildAttendanceWarnings(overallReport, defaultTarget);
   }, [overallReport, defaultTarget, state.settings.lowAttendanceAlerts]);
 
+  useEffect(() => {
+    if (!isHydrated) return;
+    if (state.slots.length === 0 && overallReport.subjects.length === 0) return;
+
+    const nowDate = new Date();
+    const todaySchedule = buildDailySchedule({
+      targetDate: parseISODateLocal(todayISO),
+      todayDate: nowDate,
+      slots: state.slots,
+      semesters: state.semesters,
+      subjects: state.subjects,
+      holidays: state.holidays,
+      exceptions: state.exceptions,
+      attendanceRecords: state.attendanceRecords,
+      filters: {
+        division: state.profile?.division,
+        batch: state.profile?.batch,
+      },
+    });
+
+    const evalRes = evaluateGenuineNotifications({
+      existing: notificationsRef.current,
+      userId: ownerUid,
+      todayISO,
+      todaySchedule,
+      overallReport,
+      attendanceRecords: state.attendanceRecords,
+      prefs: notificationPreferences,
+      nowISO: nowDate.toISOString(),
+    });
+    if (evalRes.changed) {
+      setNotificationsStateAndPersist(ownerUid, evalRes.next);
+    }
+  }, [
+    isHydrated,
+    ownerUid,
+    todayISO,
+    state.slots,
+    state.semesters,
+    state.subjects,
+    state.holidays,
+    state.exceptions,
+    state.attendanceRecords,
+    state.profile?.division,
+    state.profile?.batch,
+    overallReport,
+    notificationPreferences,
+    setNotificationsStateAndPersist,
+  ]);
+
+  const unreadNotificationCount = useMemo(
+    () => countUnreadNotifications(notifications),
+    [notifications],
+  );
+
   const syncStatus = useMemo<SyncStatusSnapshot>(() => {
     const status: SyncStatusSnapshot["status"] = !authUser
       ? "local-only"
@@ -1553,6 +1927,15 @@ export function AttendanceProvider({
       conflicts,
       conflictBackups,
       isFirebaseAvailable: isFirebaseConfigured(),
+      notifications,
+      unreadNotificationCount,
+      notificationPreferences,
+      markNotificationAsRead,
+      markAllNotificationsAsRead,
+      deleteNotification,
+      clearNotifications,
+      updateNotificationPreferences,
+      emitNotification,
       saveProfile,
       updateSettings,
       addManualSlot,
@@ -1591,6 +1974,15 @@ export function AttendanceProvider({
       syncStatus,
       conflicts,
       conflictBackups,
+      notifications,
+      unreadNotificationCount,
+      notificationPreferences,
+      markNotificationAsRead,
+      markAllNotificationsAsRead,
+      deleteNotification,
+      clearNotifications,
+      updateNotificationPreferences,
+      emitNotification,
       saveProfile,
       updateSettings,
       addManualSlot,

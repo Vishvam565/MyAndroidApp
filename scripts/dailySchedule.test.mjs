@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { buildDailySchedule } from "../src/utils/scheduleEngine.ts";
-import { buildEngineSessionsFromSchedule } from "../src/utils/attendanceCalculationEngine.ts";
+import {
+  buildEngineSessionsFromSchedule,
+  calculateOverallAttendanceReport,
+} from "../src/utils/attendanceCalculationEngine.ts";
 import {
   getCurrentDayOfWeek,
   getTodayISODate,
@@ -223,5 +226,109 @@ describe("daily timetable schedule", () => {
     assert.equal(getCurrentDayOfWeek(utcInstantAtLocalMidnight), 1);
     assert.equal(getCurrentDayOfWeek(monday), 1);
     assert.equal(getCurrentDayOfWeek(sunday), 0);
+  });
+
+  it("displays 2 theory and 2 practical classes for student batch 4P1 even when slots use P1 or P1/P2", () => {
+    const mondaySlots = [
+      makeSlot("t1", { startTime: "09:00", endTime: "10:00", slotType: "lecture", division: "Div P" }),
+      makeSlot("t2", { startTime: "10:00", endTime: "11:00", slotType: "lecture", division: "P" }),
+      makeSlot("l1", { startTime: "11:00", endTime: "13:00", slotType: "lab", division: "P", batch: "P1" }),
+      makeSlot("l2", { startTime: "14:00", endTime: "16:00", slotType: "lab", division: "P", batch: "4P1/4P2" }),
+      makeSlot("other-batch-l", { startTime: "11:00", endTime: "13:00", slotType: "lab", division: "P", batch: "P2" }),
+      makeSlot("other-div-t", { startTime: "09:00", endTime: "10:00", slotType: "lecture", division: "Q" }),
+    ];
+
+    const result = schedule({
+      date: "2026-12-14",
+      slots: mondaySlots,
+      filters: { division: "P", batch: "4P1" },
+    });
+
+    assert.equal(result.classes.length, 4);
+    assert.equal(result.practicalSessions.length, 2);
+    assert.deepEqual(
+      result.classes.map((c) => c.id),
+      ["t1", "t2", "l1", "l2"],
+    );
+  });
+
+  it("handles theory-only and lab-only days and computes independent theory, practical, and overall percentages", () => {
+    const wedTheory = [
+      makeSlot("w-th-1", { dayOfWeek: 3, startTime: "09:00", endTime: "10:00", slotType: "lecture" }),
+    ];
+    const thuLab = [
+      makeSlot("th-lab-1", { dayOfWeek: 4, startTime: "11:00", endTime: "13:00", slotType: "lab", batch: "4P1" }),
+    ];
+
+    const wedResult = schedule({ date: "2026-12-16", slots: wedTheory, filters: { division: "P", batch: "4P1" } });
+    const thuResult = schedule({ date: "2026-12-17", slots: thuLab, filters: { division: "P", batch: "4P1" } });
+
+    assert.equal(wedResult.classes.length, 1);
+    assert.equal(wedResult.practicalSessions.length, 0);
+    assert.equal(thuResult.classes.length, 1);
+    assert.equal(thuResult.practicalSessions.length, 1);
+
+    const sessions = buildEngineSessionsFromSchedule({
+      attendanceRecords: [
+        {
+          id: "rec-t1",
+          semesterId: mondaySemester.id,
+          subjectId: "subject-t1",
+          slotId: "t1",
+          date: "2026-12-14",
+          status: "PRESENT",
+          slotType: "lecture",
+          markedAt: "2026-12-14T10:00:00.000Z",
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+        {
+          id: "rec-t2",
+          semesterId: mondaySemester.id,
+          subjectId: "subject-t2",
+          slotId: "t2",
+          date: "2026-12-14",
+          status: "ABSENT",
+          slotType: "lecture",
+          markedAt: "2026-12-14T11:00:00.000Z",
+          updatedAt: "2026-12-14T11:00:00.000Z",
+        },
+        {
+          id: "rec-l1",
+          semesterId: mondaySemester.id,
+          subjectId: "subject-l1",
+          slotId: "l1",
+          date: "2026-12-14",
+          status: "PRESENT",
+          slotType: "lab",
+          markedAt: "2026-12-14T13:00:00.000Z",
+          updatedAt: "2026-12-14T13:00:00.000Z",
+        },
+        {
+          id: "rec-l2",
+          semesterId: mondaySemester.id,
+          subjectId: "subject-l2",
+          slotId: "l2",
+          date: "2026-12-14",
+          status: "CANCELLED",
+          slotType: "lab",
+          markedAt: "2026-12-14T16:00:00.000Z",
+          updatedAt: "2026-12-14T16:00:00.000Z",
+        },
+      ],
+      slots: [...wedTheory, ...thuLab],
+      subjects: [],
+      semesters: [mondaySemester],
+      anchorDateISO: "2026-12-14",
+      lookbackDays: 0,
+      filters: { division: "P", batch: "4P1" },
+    });
+
+    const report = calculateOverallAttendanceReport({ sessions });
+    assert.equal(report.theory.percentage, 50);
+    assert.equal(report.practical.percentage, 100);
+    assert.equal(report.overall.presentCount, 2);
+    assert.equal(report.overall.absentCount, 1);
+    assert.equal(report.overall.cancelledCount, 1);
+    assert.equal(report.overall.percentage, 66.67);
   });
 });

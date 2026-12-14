@@ -57,4 +57,22 @@ describe('timetableParser extraction for theory and practical/lab sessions', () 
     assert.equal(missingTimes?.endTime, null);
     assert.equal(missingTimes?.needsReview, true);
   });
+
+  it('extracts alphanumeric batches like 4P1 and multi-batch labs without colliding with subject codes or rooms', () => {
+    const raw = [
+      'Mon 09:00-10:00 25CAES211 Digital Logic Theory Div P Room CR-102',
+      'Mon 11:00-13:00 25CAMJ210 Operating System Practical Div P 4P1 Room Lab-2',
+      'Mon 14:00-16:00 CS302 DBMS Div P Batch P1/P2 Room Lab-1',
+    ].join('\n');
+
+    const result = parseTimetableText(raw);
+    assert.equal(result.records.length, 3);
+    assert.equal(result.records[0]?.sessionType, 'theory');
+    assert.equal(result.records[0]?.batch, null);
+    assert.equal(result.records[1]?.sessionType, 'practical');
+    assert.equal(result.records[1]?.batch, '4P1');
+    assert.equal(result.records[1]?.division, 'P');
+    assert.equal(result.records[2]?.sessionType, 'practical');
+    assert.equal(result.records[2]?.batch, 'P1/P2');
+  });
 });

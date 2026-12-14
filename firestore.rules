@@ -227,8 +227,8 @@ service cloud.firestore {
            'markedAt', 'createdAt', 'updatedAt', 'ownerUid', 'deviceId',
            'revision', 'baseRevision', 'cloudSyncedAt'])
         && isShortString(data.id, 1, 160)
-        && isShortString(data.semesterId, 1, 128)
-        && isShortString(data.subjectId, 1, 128)
+        && isShortString(data.semesterId, isSoftDeleted(data) ? 0 : 1, 128)
+        && isShortString(data.subjectId, isSoftDeleted(data) ? 0 : 1, 128)
         && isShortString(data.slotId, 1, 128)
         && isIsoDate(data.date)
         && recordKey == data.date + '__' + data.slotId

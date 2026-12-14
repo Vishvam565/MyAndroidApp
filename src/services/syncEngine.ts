@@ -162,6 +162,39 @@ interface ReconcileEntityOptions<T extends { id: string; updatedAt?: string; del
   getKey?: (item: T) => string;
 }
 
+const SYNC_META_KEYS = new Set([
+  'ownerUid',
+  'cloudSyncedAt',
+  'deviceId',
+  'revision',
+  'baseRevision',
+  'lastSyncedRev',
+  'syncStatus',
+  'serverUpdatedAt',
+]);
+
+function stripSyncMetadataForCompare(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object') return {};
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    if (SYNC_META_KEYS.has(key) || val === undefined || val === null) continue;
+    out[key] = val;
+  }
+  return out;
+}
+
+function stableEntityEqual(a: unknown, b: unknown): boolean {
+  const cleanA = stripSyncMetadataForCompare(a);
+  const cleanB = stripSyncMetadataForCompare(b);
+  const keysA = Object.keys(cleanA);
+  const keysB = Object.keys(cleanB);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (cleanA[k] !== cleanB[k]) return false;
+  }
+  return true;
+}
+
 function defaultEntityWinner<T extends { updatedAt?: string; deletedAt?: string }>(
   local: T,
   remote: T,
@@ -176,14 +209,45 @@ function defaultEntityWinner<T extends { updatedAt?: string; deletedAt?: string 
       : remote.updatedAt;
 
   const cmp = compareIsoTimestamps(localTime, remoteTime);
-  const diff = JSON.stringify(local) !== JSON.stringify(remote);
+  const diff = !stableEntityEqual(local, remote);
   if (cmp >= 0) {
     return { winner: local, hadConflict: diff && cmp === 0 };
   }
   return { winner: remote, hadConflict: diff };
 }
 
-function reconcileEntityList<T extends { id: string; updatedAt?: string; deletedAt?: string }>(
+function getEntityRevision(entity: unknown): number {
+  if (!entity || typeof entity !== 'object') return 1;
+  const rev = (entity as { revision?: unknown }).revision;
+  return typeof rev === 'number' && Number.isFinite(rev) && rev >= 1 ? Math.trunc(rev) : 1;
+}
+
+function preserveEntityMeta<T extends { createdAt?: string; revision?: number }>(
+  winner: T,
+  remote: T | undefined,
+  bumpForPush: boolean,
+): T {
+  const localRev = getEntityRevision(winner);
+  const remoteRev = remote ? getEntityRevision(remote) : 0;
+  const nextRevision = bumpForPush
+    ? remoteRev > 0
+      ? Math.max(localRev, remoteRev + 1)
+      : localRev
+    : Math.max(localRev, remoteRev);
+  const preservedCreatedAt =
+    remote?.createdAt && typeof remote.createdAt === 'string'
+      ? remote.createdAt
+      : winner.createdAt;
+  return {
+    ...winner,
+    ...(preservedCreatedAt !== undefined ? { createdAt: preservedCreatedAt } : {}),
+    revision: nextRevision,
+  };
+}
+
+function reconcileEntityList<
+  T extends { id: string; createdAt?: string; updatedAt?: string; revision?: number; deletedAt?: string },
+>(
   options: ReconcileEntityOptions<T>,
 ): {
   active: T[];
@@ -215,23 +279,25 @@ function reconcileEntityList<T extends { id: string; updatedAt?: string; deleted
     const isPendingLocal = options.pendingCollectionKeys.has(key);
 
     if (local && !remote) {
-      if (local.deletedAt) {
+      const normalizedLocal = preserveEntityMeta(local, undefined, false);
+      if (normalizedLocal.deletedAt) {
         deletedKeys.push(key);
         if (isPendingLocal) {
-          toPush.push(local);
+          toPush.push(normalizedLocal);
         }
       } else {
-        active.push(local);
-        toPush.push(local);
+        active.push(normalizedLocal);
+        toPush.push(normalizedLocal);
       }
       continue;
     }
 
     if (!local && remote) {
-      if (remote.deletedAt) {
+      const normalizedRemote = preserveEntityMeta(remote, remote, false);
+      if (normalizedRemote.deletedAt) {
         deletedKeys.push(key);
       } else {
-        active.push(remote);
+        active.push(normalizedRemote);
       }
       continue;
     }
@@ -243,17 +309,19 @@ function reconcileEntityList<T extends { id: string; updatedAt?: string; deleted
         conflictsResolved += 1;
       }
 
-      if (
+      const needsPush =
         winner === local &&
-        (isPendingLocal || result.hadConflict || JSON.stringify(local) !== JSON.stringify(remote))
-      ) {
-        toPush.push(local);
+        (isPendingLocal || result.hadConflict || !stableEntityEqual(local, remote));
+      const mergedItem = preserveEntityMeta(winner, remote, needsPush);
+
+      if (needsPush) {
+        toPush.push(mergedItem);
       }
 
-      if (winner.deletedAt) {
+      if (mergedItem.deletedAt) {
         deletedKeys.push(key);
       } else {
-        active.push(winner);
+        active.push(mergedItem);
       }
     }
   }
@@ -599,7 +667,9 @@ export function classifyFirestoreSyncError(error: unknown): {
   ) {
     return {
       kind: 'permanent',
-      message: `Cloud rejected write (${code || 'validation'}). Verify Firestore rules or data schema.`,
+      message: code.includes('permission-denied')
+        ? 'Cloud rejected write (permission-denied). Check your sign-in session, Firestore rules, and document schema; local data remains safe.'
+        : `Cloud rejected write (${code || 'validation'}). Verify Firestore rules or data schema; local data remains safe.`,
     };
   }
 
@@ -620,6 +690,9 @@ export function computeBackoffDelayMs(attempts: number): number {
 
 export interface AttendanceWatermarkEntry {
   id: string;
+  semesterId?: string;
+  subjectId?: string;
+  createdAt?: string;
   revision: number;
   baseRevision: number;
   lastSyncedRev: number;
@@ -673,41 +746,75 @@ export function reconcileStateSnapshots(params: {
   if (local.profile && remote.profile) {
     const cmp = compareIsoTimestamps(local.profile.updatedAt, remote.profile.updatedAt);
     if (cmp >= 0) {
-      mergedProfile = local.profile;
-      if (cmp === 0 && JSON.stringify(local.profile) !== JSON.stringify(remote.profile)) {
+      if (cmp === 0 && !stableEntityEqual(local.profile, remote.profile)) {
         conflictsResolved += 1;
       }
-      if (getPending('profile').size > 0 || cmp > 0) {
+      if (
+        getPending('profile').size > 0 ||
+        cmp > 0 ||
+        (cmp === 0 && !stableEntityEqual(local.profile, remote.profile))
+      ) {
         dirtyProfile = true;
       }
+      mergedProfile = preserveEntityMeta(local.profile, remote.profile, dirtyProfile);
     } else {
-      mergedProfile = remote.profile;
+      mergedProfile = preserveEntityMeta(remote.profile, remote.profile, false);
       if (getPending('profile').size > 0) {
         conflictsResolved += 1;
       }
     }
   } else if (local.profile && !remote.profile) {
-    mergedProfile = local.profile;
+    mergedProfile = preserveEntityMeta(local.profile, undefined, false);
     dirtyProfile = true;
   } else if (!local.profile && remote.profile) {
-    mergedProfile = remote.profile;
+    mergedProfile = preserveEntityMeta(remote.profile, remote.profile, false);
   }
 
   let mergedSettings: AppSettings = local.settings;
   let dirtySettings = false;
   if (remote.settings) {
     const cmp = compareIsoTimestamps(local.settings.updatedAt, remote.settings.updatedAt);
-    if (cmp > 0 || (cmp === 0 && getPending('settings').size > 0)) {
-      mergedSettings = local.settings;
+    const settingsChanged =
+      getPending('settings').size > 0 || !stableEntityEqual(local.settings, remote.settings);
+    if (cmp > 0 || (cmp === 0 && settingsChanged)) {
       dirtySettings = true;
+      mergedSettings = {
+        ...local.settings,
+        updatedAt: local.settings.updatedAt ?? remote.settings.updatedAt ?? nowISO,
+        revision: Math.max(
+          getEntityRevision(local.settings),
+          getEntityRevision(remote.settings) + 1,
+        ),
+      };
     } else if (cmp < 0) {
-      mergedSettings = { ...local.settings, ...remote.settings };
+      mergedSettings = {
+        ...local.settings,
+        ...remote.settings,
+        revision: Math.max(
+          getEntityRevision(local.settings),
+          getEntityRevision(remote.settings),
+        ),
+      };
       if (getPending('settings').size > 0) {
         conflictsResolved += 1;
       }
+    } else {
+      mergedSettings = {
+        ...local.settings,
+        updatedAt: local.settings.updatedAt ?? remote.settings.updatedAt,
+        revision: Math.max(
+          getEntityRevision(local.settings),
+          getEntityRevision(remote.settings),
+        ),
+      };
     }
   } else if (getPending('settings').size > 0 || local.settings.updatedAt) {
     dirtySettings = true;
+    mergedSettings = {
+      ...local.settings,
+      updatedAt: local.settings.updatedAt ?? nowISO,
+      revision: getEntityRevision(local.settings),
+    };
   }
 
   const semestersRes = reconcileEntityList({
@@ -797,8 +904,8 @@ export function reconcileStateSnapshots(params: {
           : rev;
         map.set(dedupKey, {
           id: p?.id ?? wm?.id ?? getDeterministicAttendanceId(date, slotId, p?.subjectCode),
-          semesterId: p?.semesterId ?? '',
-          subjectId: p?.subjectId ?? '',
+          semesterId: p?.semesterId || wm?.semesterId || '',
+          subjectId: p?.subjectId || wm?.subjectId || '',
           slotId,
           date,
           status: 'NOT_MARKED',
@@ -808,6 +915,7 @@ export function reconcileStateSnapshots(params: {
           subjectCode: p?.subjectCode,
           subjectName: p?.subjectName,
           markedAt: p?.markedAt ?? deletedAt,
+          createdAt: p?.createdAt ?? wm?.createdAt ?? p?.markedAt ?? deletedAt,
           updatedAt: deletedAt,
           editCount: Math.max(p?.editCount ?? 0, wm?.editCount ?? 0),
           revision: rev,

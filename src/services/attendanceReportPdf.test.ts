@@ -171,20 +171,150 @@ describe('AttendanceOS report data and PDF HTML', () => {
     expect(JSON.stringify(state.attendanceRecords)).toBe(originalJson);
   });
 
-  it('escapes long student and subject names and includes notes, calculation disclosure, and page sections', () => {
+  it('escapes long student and subject names, enforces AttendanceOS-only branding without collegeName, and includes all report sections', () => {
     const longName = `${'Advanced Systems & Distributed Computing '.repeat(5)}<script>`;
     const state = makeState({
-      profile: { ...makeState().profile!, studentName: longName, collegeName: longName },
+      profile: {
+        ...makeState().profile!,
+        studentName: longName,
+        collegeName: 'Secret Private Institute Name',
+      },
       subjects: [makeSubject('cs301', 'sem-3', longName)],
     });
     const report = buildAttendanceReport(state, { ...baseFilters, semesterId: 'sem-3' }, { todayISO: '2025-03-03' });
     const html = buildAttendanceReportHtml(report);
-    expect(html).toContain('Attendance Summary');
+    expect(html).toContain('AttendanceOS');
+    expect(html).toContain('ATTENDANCE REPORT');
+    expect(html).toContain('Student Information');
+    expect(html).toContain('Overall Attendance');
     expect(html).toContain('Subject-wise Attendance');
+    expect(html).toContain('Theory &amp; Practical Breakdown');
+    expect(html).toContain('Attendance Warnings');
+    expect(html).toContain('Holidays &amp; Cancelled Classes');
     expect(html).toContain('Detailed Attendance History');
+    expect(html).toContain('Report Summary');
     expect(html).toContain('Present ÷ (Present + Absent) × 100');
-    expect(html).toContain('Reviewed after class');
+    expect(html).toContain('This report is generated from user-maintained attendance records and is not an official college attendance certificate.');
+    expect(html).not.toContain('Secret Private Institute Name');
     expect(html).toContain('&lt;script&gt;');
     expect(html).not.toContain('<script>');
+  });
+
+  it('covers theory-only, theory+practical split, holidays, cancelled classes, unmarked sessions, zero-attendance subjects, and missing student info', () => {
+    const state = makeState({
+      profile: {
+        id: 'profile',
+        collegeName: 'Engineering College',
+        department: 'CE',
+        semester: 'Semester 4',
+        division: 'A',
+        batch: 'B1',
+        academicYear: '2025-26',
+        defaultTargetPercentage: 75,
+        onboardingCompleted: true,
+        createdAt: stamp,
+        updatedAt: stamp,
+      },
+      subjects: [
+        makeSubject('cs401', 'sem-4', 'Computer Networks'),
+        makeSubject('cs402', 'sem-4', 'Empty Course'),
+      ],
+      slots: [
+        {
+          id: 'slot-th',
+          semesterId: 'sem-4',
+          subjectId: 'cs401',
+          dayOfWeek: 1,
+          startTime: '09:00',
+          endTime: '10:00',
+          room: 'C-201',
+          division: 'A',
+          slotType: 'lecture',
+          isVerified: true,
+          createdAt: stamp,
+          updatedAt: stamp,
+        },
+        {
+          id: 'slot-lab',
+          semesterId: 'sem-4',
+          subjectId: 'cs401',
+          dayOfWeek: 1,
+          startTime: '11:00',
+          endTime: '13:00',
+          room: 'Lab-2',
+          division: 'A',
+          batch: 'B1',
+          slotType: 'lab',
+          isVerified: true,
+          createdAt: stamp,
+          updatedAt: stamp,
+        },
+      ],
+      attendanceRecords: [
+        makeRecord('r1', 'sem-4', 'cs401', 'PRESENT', 'lecture', '2025-03-03'),
+        makeRecord('r2', 'sem-4', 'cs401', 'ABSENT', 'lab', '2025-03-03'),
+        makeRecord('r3', 'sem-4', 'cs401', 'CANCELLED', 'lecture', '2025-03-04'),
+      ],
+      holidays: [
+        {
+          id: 'hol-1',
+          semesterId: 'sem-4',
+          date: '2025-03-10',
+          title: 'Foundation Day',
+          createdAt: stamp,
+        },
+      ],
+      exceptions: [
+        {
+          id: 'exc-1',
+          semesterId: 'sem-4',
+          date: '2025-03-17',
+          slotId: 'slot-lab',
+          subjectId: 'cs401',
+          type: 'cancelled',
+          reason: 'Faculty workshop',
+          createdAt: stamp,
+          updatedAt: stamp,
+        },
+      ],
+    });
+
+    const report = buildAttendanceReport(
+      state,
+      { ...DEFAULT_REPORT_FILTERS, semesterId: 'sem-4' },
+      { todayISO: '2025-03-20', generatedAt: new Date(stamp) },
+    );
+
+    expect(report.holidays).toHaveLength(1);
+    expect(report.holidays[0]?.title).toBe('Foundation Day');
+    expect(report.cancelledEntries.length).toBeGreaterThanOrEqual(2);
+    expect(report.attendance.overall.presentCount).toBe(1);
+    expect(report.attendance.overall.absentCount).toBe(1);
+    expect(report.attendance.overall.totalEligibleSessions).toBe(2);
+    expect(report.attendance.overall.percentage).toBe(50);
+    expect(report.attendance.theory.percentage).toBe(100);
+    expect(report.attendance.practical.percentage).toBe(0);
+
+    // Unmarked scheduled sessions appear as NOT_MARKED, while Holiday date 2025-03-10 is skipped
+    expect(report.attendance.overall.pendingCount).toBeGreaterThan(0);
+    expect(report.sessions.some((s) => s.date === '2025-03-10')).toBe(false);
+
+    // Zero-attendance subject included in breakdown and notices
+    const emptySub = report.attendance.subjects.find((s) => s.subjectId === 'cs402');
+    expect(emptySub?.overall.totalEligibleSessions).toBe(0);
+    expect(report.subjectNoticeSummaries.some((n) => n.subjectId === 'cs402' && n.noData)).toBe(true);
+
+    // Chronological ordering check
+    for (let i = 1; i < report.sessions.length; i += 1) {
+      expect(report.sessions[i].date >= report.sessions[i - 1].date).toBe(true);
+    }
+
+    const html = buildAttendanceReportHtml(report);
+    expect(html).not.toContain('<b>Student Name</b>');
+    expect(html).not.toContain('Engineering College');
+    expect(html).toContain('Foundation Day');
+    expect(html).toContain('Faculty workshop');
+    expect(html).toContain('C-201');
+    expect(html).toContain('B1');
   });
 });
