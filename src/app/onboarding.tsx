@@ -15,7 +15,6 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import {
   ActionButton,
-  Badge,
   Card,
   Chip,
 } from "@/components/attend/UiPrimitives";
@@ -96,7 +95,6 @@ export default function OnboardingScreen() {
                   color={p.heroAccent}
                 />
               </View>
-              <Badge label="CLASSES · ATTENDANCE · REPORTS" tone="primary" />
               <Text style={[styles.title, { color: p.text }]}>{APP_NAME}</Text>
               <Text style={[styles.subtitle, { color: p.textSecondary }]}>
                 {APP_SUBTITLE}
