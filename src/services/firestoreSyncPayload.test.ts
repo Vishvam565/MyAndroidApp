@@ -136,6 +136,105 @@ describe('firestoreSyncService payload normalization & delta cursor hardening', 
     expect(attPayload.deletedAt).toBeInstanceOf(FieldValue);
   });
 
+  it('preserves activity slotType and timetable version metadata for cloud sync', () => {
+    const versionedSlotPayload = normalizeCloudDocPayload({
+      collection: 'timetableSlots',
+      docId: 'slot-v2-act',
+      userId: 'uid-1',
+      deviceId: 'dev-1',
+      rawPayload: {
+        id: 'slot-v2-act',
+        semesterId: 'sem-5',
+        subjectId: 'sub-act',
+        dayOfWeek: 1,
+        startTime: '14:00',
+        endTime: '15:00',
+        division: 'P',
+        batch: 'P1/P2',
+        slotType: 'activity',
+        isVerified: true,
+        effectiveFrom: '2026-09-14',
+        effectiveTo: '2026-12-31',
+        timetableVersion: 2,
+        updatedAt: '2026-09-14T10:00:00.000Z',
+      },
+    });
+
+    expect(versionedSlotPayload.slotType).toBe('activity');
+    expect(versionedSlotPayload.batch).toBe('P1/P2');
+    expect(versionedSlotPayload.effectiveFrom).toBe('2026-09-14');
+    expect(versionedSlotPayload.effectiveTo).toBe('2026-12-31');
+    expect(versionedSlotPayload.timetableVersion).toBe(2);
+
+    const invalidDateSlotPayload = normalizeCloudDocPayload({
+      collection: 'timetableSlots',
+      docId: 'slot-bad-dates',
+      userId: 'uid-1',
+      deviceId: 'dev-1',
+      rawPayload: {
+        id: 'slot-bad-dates',
+        semesterId: 'sem-5',
+        subjectId: 'sub-1',
+        dayOfWeek: 2,
+        startTime: '09:00',
+        endTime: '10:00',
+        effectiveFrom: 'bad-date',
+        effectiveTo: '',
+        timetableVersion: 0,
+        updatedAt: '2026-09-14T10:00:00.000Z',
+      },
+    });
+
+    expect(invalidDateSlotPayload).not.toHaveProperty('effectiveFrom');
+    expect(invalidDateSlotPayload).not.toHaveProperty('effectiveTo');
+    expect(invalidDateSlotPayload).not.toHaveProperty('timetableVersion');
+  });
+
+  it('omits deletedAt when forCleanSet is true and aligns attendance recordKey date/slotId', () => {
+    const cleanProfile = normalizeCloudDocPayload({
+      collection: 'profile',
+      docId: 'profile',
+      userId: 'uid-1',
+      deviceId: 'dev-1',
+      forCleanSet: true,
+      rawPayload: {
+        id: 'profile-1',
+        studentName: 'Test',
+        collegeName: 'LDRP',
+        department: 'CE',
+        semester: 'Semester 4',
+        division: 'F',
+        batch: 'F1',
+        academicYear: '2026-27',
+        defaultTargetPercentage: 75,
+        onboardingCompleted: true,
+        updatedAt: '2026-12-15T10:00:00.000Z',
+      },
+    });
+    expect(cleanProfile).not.toHaveProperty('deletedAt');
+    expect(cleanProfile.ownerUid).toBe('uid-1');
+
+    const cleanAtt = normalizeCloudDocPayload({
+      collection: 'attendanceRecords',
+      docId: '2026-12-14__slot-f1',
+      userId: 'uid-1',
+      deviceId: 'dev-1',
+      forCleanSet: true,
+      rawPayload: {
+        id: 'att_old',
+        semesterId: 'sem-4',
+        subjectId: 'sub-1',
+        slotId: 'mismatched-slot',
+        date: '2026-12-10',
+        status: 'PRESENT',
+        updatedAt: '2026-12-14T10:00:00.000Z',
+      },
+    });
+    expect(cleanAtt).not.toHaveProperty('deletedAt');
+    expect(cleanAtt.date).toBe('2026-12-14');
+    expect(cleanAtt.slotId).toBe('slot-f1');
+  });
+
   it('applies a 5-minute lookback window to incremental sync cursors to absorb device clock skew', () => {
     expect(computeDeltaCursorISO(null)).toBeNull();
     expect(computeDeltaCursorISO('not-a-timestamp')).toBeNull();

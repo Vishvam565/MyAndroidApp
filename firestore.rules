@@ -189,6 +189,7 @@ service cloud.firestore {
           data,
           ['id', 'semesterId', 'subjectId', 'dayOfWeek', 'startTime', 'endTime',
            'room', 'faculty', 'division', 'batch', 'slotType', 'isVerified',
+           'effectiveFrom', 'effectiveTo', 'timetableVersion',
            'createdAt', 'updatedAt', 'deletedAt', 'ownerUid', 'deviceId',
            'revision', 'cloudSyncedAt'],
           ['id', 'semesterId', 'subjectId', 'dayOfWeek', 'startTime', 'endTime',
@@ -208,8 +209,14 @@ service cloud.firestore {
         && isOptionalString(data, 'division', 32)
         && isOptionalString(data, 'batch', 32)
         && (!( 'slotType' in data) || data.slotType == null
-          || data.slotType in ['lecture', 'lab', 'tutorial'])
+          || data.slotType in ['lecture', 'lab', 'tutorial', 'activity'])
         && isOptionalBool(data, 'isVerified')
+        && (!( 'effectiveFrom' in data) || data.effectiveFrom == null
+          || isIsoDate(data.effectiveFrom))
+        && (!( 'effectiveTo' in data) || data.effectiveTo == null
+          || isIsoDate(data.effectiveTo))
+        && (!( 'timetableVersion' in data) || data.timetableVersion == null
+          || (data.timetableVersion is int && data.timetableVersion >= 1))
         && isAppIsoTimestamp(data.createdAt)
         && isAppIsoTimestamp(data.updatedAt)
         && (!( 'deletedAt' in data) || isAppIsoTimestamp(data.deletedAt));
@@ -250,7 +257,7 @@ service cloud.firestore {
         && data.baseRevision is int
         && data.baseRevision >= 0
         && (!( 'slotType' in data) || data.slotType == null
-          || data.slotType in ['lecture', 'lab', 'tutorial'])
+          || data.slotType in ['lecture', 'lab', 'tutorial', 'activity'])
         && (!( 'syncStatus' in data) || data.syncStatus == null
           || data.syncStatus in ['pending', 'synced', 'conflict', 'error'])
         && (!( 'deletedAt' in data) || isAppIsoTimestamp(data.deletedAt));
@@ -299,7 +306,7 @@ service cloud.firestore {
         && isOptionalString(data, 'batch', 32)
         && isOptionalString(data, 'reason', 300)
         && (!( 'slotType' in data) || data.slotType == null
-          || data.slotType in ['lecture', 'lab', 'tutorial'])
+          || data.slotType in ['lecture', 'lab', 'tutorial', 'activity'])
         && isAppIsoTimestamp(data.createdAt)
         && isAppIsoTimestamp(data.updatedAt)
         && (!( 'deletedAt' in data) || isAppIsoTimestamp(data.deletedAt));

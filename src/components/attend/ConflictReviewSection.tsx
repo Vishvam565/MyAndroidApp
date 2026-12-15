@@ -46,6 +46,7 @@ function formatTimestamp(iso?: string): string {
 function formatSlotType(slotType?: SlotType): string {
   if (slotType === 'lab') return 'Practical / Lab';
   if (slotType === 'tutorial') return 'Tutorial';
+  if (slotType === 'activity') return 'Activity';
   return 'Theory';
 }
 

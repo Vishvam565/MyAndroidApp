@@ -35,10 +35,12 @@ import {
   getCurrentDayOfWeek,
   parseISODateLocal,
 } from "@/utils/date";
+import { doCohortScopesOverlap } from "@/utils/cohortFilters";
 import {
   extractScheduleFilterOptions,
   slotMatchesCohortFilter,
 } from "@/utils/scheduleEngine";
+import { listTimetableVersions } from "@/utils/timetableVersioning";
 import {
   parseTimeToMinutes,
   validateTimeRange,
@@ -53,13 +55,14 @@ function normalizeTime24(raw: string): string {
 export default function TimetableScreen() {
   const p = useAppPalette();
   const router = useRouter();
-  const { state, addManualSlot, deleteSlot } = useAttendance();
+  const { state, addManualSlot, updateSubjectDetails, deleteSlot } = useAttendance();
 
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>(() =>
     getCurrentDayOfWeek(),
   );
   const [divisionFilter, setDivisionFilter] = useState<string>("ALL");
   const [batchFilter, setBatchFilter] = useState<string>("ALL");
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [holidayModalOpen, setHolidayModalOpen] = useState(false);
@@ -71,14 +74,45 @@ export default function TimetableScreen() {
   const [slotType, setSlotType] = useState<SlotType>("lecture");
   const [formError, setFormError] = useState<string | null>(null);
 
+  const [editSubjectModalOpen, setEditSubjectModalOpen] = useState(false);
+  const [editingSubjectId, setEditingSubjectId] = useState<string | null>(null);
+  const [editSubjectCode, setEditSubjectCode] = useState("");
+  const [editSubjectName, setEditSubjectName] = useState("");
+  const [editSubjectInstructor, setEditSubjectInstructor] = useState("");
+  const [editSubjectError, setEditSubjectError] = useState<string | null>(null);
+
   const subjectMap = useMemo(
     () => new Map(state.subjects.map((s) => [s.id, s])),
     [state.subjects],
   );
 
-  const filterOptions = useMemo(
-    () => extractScheduleFilterOptions(state.slots),
+  const versions = useMemo(
+    () => listTimetableVersions(state.slots),
     [state.slots],
+  );
+  const activeVersionNumber = useMemo(() => {
+    if (versions.length === 0) return null;
+    if (
+      selectedVersion !== null &&
+      versions.some((v) => v.version === selectedVersion)
+    ) {
+      return selectedVersion;
+    }
+    return versions[0]!.version;
+  }, [versions, selectedVersion]);
+
+  const versionScopedSlots = useMemo(() => {
+    if (activeVersionNumber === null || versions.length <= 1) {
+      return state.slots;
+    }
+    return state.slots.filter(
+      (s) => !s.deletedAt && (s.timetableVersion ?? 1) === activeVersionNumber,
+    );
+  }, [state.slots, activeVersionNumber, versions.length]);
+
+  const filterOptions = useMemo(
+    () => extractScheduleFilterOptions(versionScopedSlots),
+    [versionScopedSlots],
   );
 
   const effectiveDivisionFilter =
@@ -93,7 +127,7 @@ export default function TimetableScreen() {
 
   const dayCounts = useMemo(() => {
     const counts: Record<number, number> = {};
-    for (const slot of state.slots) {
+    for (const slot of versionScopedSlots) {
       if (slot.deletedAt) continue;
       if (
         !slotMatchesCohortFilter(slot, {
@@ -106,10 +140,10 @@ export default function TimetableScreen() {
       counts[slot.dayOfWeek] = (counts[slot.dayOfWeek] ?? 0) + 1;
     }
     return counts;
-  }, [state.slots, effectiveDivisionFilter, effectiveBatchFilter]);
+  }, [versionScopedSlots, effectiveDivisionFilter, effectiveBatchFilter]);
 
   const daySlots = useMemo(() => {
-    return state.slots
+    return versionScopedSlots
       .filter(
         (slot) =>
           !slot.deletedAt &&
@@ -120,7 +154,7 @@ export default function TimetableScreen() {
           }),
       )
       .sort((a, b) => a.startTime.localeCompare(b.startTime));
-  }, [state.slots, selectedDay, effectiveDivisionFilter, effectiveBatchFilter]);
+  }, [versionScopedSlots, selectedDay, effectiveDivisionFilter, effectiveBatchFilter]);
 
   const dayHolidays = useMemo(
     () =>
@@ -142,6 +176,33 @@ export default function TimetableScreen() {
   const openModal = () => {
     setFormError(null);
     setModalOpen(true);
+  };
+
+  const openEditSubjectModal = (subId: string) => {
+    const sub = subjectMap.get(subId);
+    if (!sub) return;
+    setEditingSubjectId(sub.id);
+    setEditSubjectCode(sub.code);
+    setEditSubjectName(sub.name);
+    setEditSubjectInstructor(sub.instructor ?? "");
+    setEditSubjectError(null);
+    setEditSubjectModalOpen(true);
+  };
+
+  const handleSaveSubjectEdit = () => {
+    if (!editingSubjectId) return;
+    const res = updateSubjectDetails({
+      subjectId: editingSubjectId,
+      code: editSubjectCode,
+      name: editSubjectName,
+      instructor: editSubjectInstructor,
+    });
+    if (!res.ok) {
+      setEditSubjectError(res.error ?? "Unable to update subject.");
+      return;
+    }
+    setEditSubjectError(null);
+    setEditSubjectModalOpen(false);
   };
 
   const handleAddSlot = () => {
@@ -167,17 +228,18 @@ export default function TimetableScreen() {
         : slotType === "lab"
           ? state.profile?.batch
           : undefined;
-    const normDiv = (targetDivision ?? "").trim().toUpperCase();
-    const normBatch = (targetBatch ?? "").trim().toUpperCase();
-
     const newStartMin = parseTimeToMinutes(normStart) ?? 0;
     const newEndMin = parseTimeToMinutes(normEnd) ?? 0;
-    const conflict = state.slots.find((existing) => {
+    const conflict = versionScopedSlots.find((existing) => {
       if (existing.deletedAt || existing.dayOfWeek !== selectedDay) return false;
-      const exDiv = (existing.division ?? "").trim().toUpperCase();
-      if (exDiv && normDiv && exDiv !== normDiv) return false;
-      const exBatch = (existing.batch ?? "").trim().toUpperCase();
-      if (exBatch && normBatch && exBatch !== normBatch) return false;
+      if (
+        !doCohortScopesOverlap(
+          { division: targetDivision, batch: targetBatch },
+          existing,
+        )
+      ) {
+        return false;
+      }
       const exStart = parseTimeToMinutes(existing.startTime);
       const exEnd = parseTimeToMinutes(existing.endTime);
       if (exStart === null || exEnd === null) return false;
@@ -270,6 +332,33 @@ export default function TimetableScreen() {
             );
           })}
         </ScrollView>
+
+        {/* Version Tabs (shown only when >1 timetable version exists) */}
+        {versions.length > 1 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.dayStrip}
+          >
+            {versions.map((ver) => {
+              const rangeLabel = ver.effectiveFrom
+                ? ver.effectiveTo
+                  ? `${ver.effectiveFrom} → ${ver.effectiveTo}`
+                  : `From ${ver.effectiveFrom}`
+                : ver.effectiveTo
+                  ? `Until ${ver.effectiveTo}`
+                  : "Base";
+              return (
+                <Chip
+                  key={`ver-${ver.version}`}
+                  label={`v${ver.version} (${rangeLabel})`}
+                  selected={activeVersionNumber === ver.version}
+                  onPress={() => setSelectedVersion(ver.version)}
+                />
+              );
+            })}
+          </ScrollView>
+        ) : null}
 
         {/* Cohort Filter Chips */}
         {filterOptions.divisions.length > 0 ||
@@ -418,7 +507,9 @@ export default function TimetableScreen() {
                                 ? "Practical"
                                 : slot.slotType === "tutorial"
                                   ? "Tutorial"
-                                  : "Theory"
+                                  : slot.slotType === "activity"
+                                    ? "Activity"
+                                    : "Theory"
                             }
                             tone={
                               slot.slotType === "lab" ? "primary" : "neutral"
@@ -430,21 +521,35 @@ export default function TimetableScreen() {
                         </Text>
                       </Pressable>
 
-                      <Pressable
-                        onPress={() =>
-                          confirmDelete(
-                            slot.id,
-                            subject?.name ?? subject?.code ?? "slot",
-                          )
-                        }
-                        hitSlop={10}
-                      >
-                        <Ionicons
-                          name="trash-outline"
-                          size={18}
-                          color={p.danger}
-                        />
-                      </Pressable>
+                      <View style={styles.slotActions}>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => openEditSubjectModal(slot.subjectId)}
+                          hitSlop={10}
+                        >
+                          <Ionicons
+                            name="create-outline"
+                            size={18}
+                            color={p.primary}
+                          />
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() =>
+                            confirmDelete(
+                              slot.id,
+                              subject?.name ?? subject?.code ?? "slot",
+                            )
+                          }
+                          hitSlop={10}
+                        >
+                          <Ionicons
+                            name="trash-outline"
+                            size={18}
+                            color={p.danger}
+                          />
+                        </Pressable>
+                      </View>
                     </View>
 
                     <View style={styles.metaRow}>
@@ -597,7 +702,7 @@ export default function TimetableScreen() {
               />
 
               <View style={styles.typeRow}>
-                {(["lecture", "lab", "tutorial"] as const).map((t) => (
+                {(["lecture", "lab", "tutorial", "activity"] as const).map((t) => (
                   <Chip
                     key={t}
                     label={
@@ -605,7 +710,9 @@ export default function TimetableScreen() {
                         ? "Theory"
                         : t === "lab"
                           ? "Lab"
-                          : "Tutorial"
+                          : t === "tutorial"
+                            ? "Tutorial"
+                            : "Activity"
                     }
                     selected={slotType === t}
                     onPress={() => setSlotType(t)}
@@ -635,6 +742,115 @@ export default function TimetableScreen() {
         visible={holidayModalOpen}
         onClose={() => setHolidayModalOpen(false)}
       />
+
+      <Modal
+        visible={editSubjectModalOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setEditSubjectModalOpen(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          style={styles.modalBackdrop}
+        >
+          <View
+            style={[
+              styles.modalSheet,
+              { backgroundColor: p.card, borderColor: p.border },
+            ]}
+          >
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: p.text }]}>
+                Edit Subject
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setEditSubjectModalOpen(false)}
+                hitSlop={10}
+              >
+                <Ionicons name="close" size={22} color={p.textMuted} />
+              </Pressable>
+            </View>
+
+            <View style={{ gap: 10 }}>
+              <TextInput
+                value={editSubjectCode}
+                onChangeText={(v) => {
+                  setEditSubjectCode(v.toUpperCase());
+                  setEditSubjectError(null);
+                }}
+                placeholder="Subject Code (e.g. CS501)"
+                placeholderTextColor={p.textMuted}
+                autoCapitalize="characters"
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: p.cardMuted,
+                    borderColor: p.border,
+                    color: p.text,
+                  },
+                ]}
+              />
+
+              <TextInput
+                value={editSubjectName}
+                onChangeText={(v) => {
+                  setEditSubjectName(v);
+                  setEditSubjectError(null);
+                }}
+                placeholder="Subject Name"
+                placeholderTextColor={p.textMuted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: p.cardMuted,
+                    borderColor: p.border,
+                    color: p.text,
+                  },
+                ]}
+              />
+
+              <TextInput
+                value={editSubjectInstructor}
+                onChangeText={setEditSubjectInstructor}
+                placeholder="Faculty / Instructor (Optional)"
+                placeholderTextColor={p.textMuted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: p.cardMuted,
+                    borderColor: p.border,
+                    color: p.text,
+                  },
+                ]}
+              />
+
+              {editSubjectError ? (
+                <Text
+                  style={{ color: p.danger, fontSize: 12, fontWeight: "700" }}
+                >
+                  {editSubjectError}
+                </Text>
+              ) : null}
+
+              <View style={styles.twoCol}>
+                <ActionButton
+                  title="Cancel"
+                  variant="outline"
+                  onPress={() => setEditSubjectModalOpen(false)}
+                  style={{ flex: 0.7 }}
+                />
+                <ActionButton
+                  title="Save Changes"
+                  icon="checkmark"
+                  onPress={handleSaveSubjectEdit}
+                  style={{ flex: 1 }}
+                />
+              </View>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </View>
   );
 }
@@ -685,6 +901,11 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "flex-start",
     gap: 8,
+  },
+  slotActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
   },
   codeRow: {
     flexDirection: "row",

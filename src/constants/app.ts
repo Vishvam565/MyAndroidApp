@@ -48,4 +48,4 @@ export const SEMESTER_OPTIONS = [
   "Semester 8",
 ] as const;
 
-export const ACADEMIC_YEAR_OPTIONS = ["2025-26", "2026-27", "2027-28"] as const;
+export const ACADEMIC_YEAR_OPTIONS = ["2024-2028", "2025-2029", "2026-2030"] as const;

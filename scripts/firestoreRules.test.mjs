@@ -564,3 +564,82 @@ test('all 8 synced document paths support create, read/pull, update, soft delete
     ),
   );
 });
+
+test('supports activity slotType and validated timetable version metadata', async () => {
+  const dbA = environment.authenticatedContext(ownerA).firestore();
+
+  await assertSucceeds(
+    setDoc(
+      doc(dbA, paths.slot(ownerA, 'slot-activity-v2')),
+      timetableSlot(ownerA, {
+        id: 'slot-activity-v2',
+        slotType: 'activity',
+        batch: 'P1/P2',
+        effectiveFrom: '2025-04-01',
+        effectiveTo: '2025-06-30',
+        timetableVersion: 2,
+      }),
+    ),
+  );
+  await assertSucceeds(
+    setDoc(
+      doc(dbA, paths.attendance(ownerA, '2025-04-23', 'slot-activity-v2')),
+      attendance(ownerA, {
+        slotId: 'slot-activity-v2',
+        date: '2025-04-23',
+        slotType: 'activity',
+      }),
+    ),
+  );
+  await assertSucceeds(
+    setDoc(
+      doc(dbA, paths.exception(ownerA, 'exception-activity')),
+      exception(ownerA, {
+        id: 'exception-activity',
+        slotType: 'activity',
+      }),
+    ),
+  );
+
+  await assertFails(
+    setDoc(
+      doc(dbA, paths.slot(ownerA, 'slot-bad-eff-date')),
+      timetableSlot(ownerA, {
+        id: 'slot-bad-eff-date',
+        effectiveFrom: 'bad-date',
+      }),
+    ),
+  );
+  await assertFails(
+    setDoc(
+      doc(dbA, paths.slot(ownerA, 'slot-bad-version')),
+      timetableSlot(ownerA, {
+        id: 'slot-bad-version',
+        timetableVersion: 0,
+      }),
+    ),
+  );
+});
+
+test('clean full setDoc update succeeds even when legacy doc held unexpected fields', async () => {
+  await seed(
+    paths.profile(ownerA),
+    profile(ownerA, { legacyExtraField: 'stale-value', revision: 1 }),
+  );
+  const dbA = environment.authenticatedContext(ownerA).firestore();
+
+  // Merging leaves legacyExtraField intact and fails hasOnlyRequiredFields; full set replaces cleanly.
+  await assertFails(
+    setDoc(
+      doc(dbA, paths.profile(ownerA)),
+      profile(ownerA, { revision: 2, updatedAt: '2025-05-02T12:00:00.000Z' }),
+      { merge: true },
+    ),
+  );
+  await assertSucceeds(
+    setDoc(
+      doc(dbA, paths.profile(ownerA)),
+      profile(ownerA, { revision: 2, updatedAt: '2025-05-02T12:00:00.000Z' }),
+    ),
+  );
+});

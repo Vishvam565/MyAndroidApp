@@ -23,6 +23,10 @@ import {
   parseISODateLocal,
   shiftISODate,
 } from "./date";
+import {
+  isSlotEffectiveOnDate,
+  slotMatchesCohortFilter,
+} from "./cohortFilters";
 
 export const HOLIDAY_NOTE_PREFIX = "Holiday: ";
 export const DEFAULT_HOLIDAY_TITLE = "Academic Holiday";
@@ -85,10 +89,6 @@ export interface HolidayImpactPreview {
     slotType: SlotType;
     status: AttendanceStatus;
   }[];
-}
-
-function norm(value: string | undefined): string {
-  return (value ?? "").trim().toUpperCase();
 }
 
 export function isValidIsoDateString(value: string): boolean {
@@ -211,27 +211,6 @@ export function getApplicableHolidayForDate(
   return candidates[0] ?? null;
 }
 
-function slotMatchesCohort(
-  slot: Pick<TimetableSlot, "division" | "batch">,
-  division?: string,
-  batch?: string,
-): boolean {
-  const filterDiv = norm(division);
-  const filterBatch = norm(batch);
-
-  if (filterDiv && filterDiv !== "ALL") {
-    const slotDiv = norm(slot.division);
-    if (slotDiv && slotDiv !== filterDiv) return false;
-  }
-
-  if (filterBatch && filterBatch !== "ALL") {
-    const slotBatch = norm(slot.batch);
-    if (slotBatch && slotBatch !== filterBatch) return false;
-  }
-
-  return true;
-}
-
 export function getScheduledSessionsForHolidayDate(params: {
   dateISO: ISODateString;
   slots: readonly TimetableSlot[];
@@ -268,11 +247,17 @@ export function getScheduledSessionsForHolidayDate(params: {
   for (const slot of params.slots) {
     if (slot.deletedAt || slot.isVerified === false) continue;
     if (slot.dayOfWeek !== dayOfWeek) continue;
-    const sem = semesterById.get(slot.semesterId);
-    if (sem && (params.dateISO < sem.startDate || params.dateISO > sem.endDate)) {
+    if (!isSlotEffectiveOnDate(slot, params.dateISO, semesterById)) {
       continue;
     }
-    if (!slotMatchesCohort(slot, params.division, params.batch)) continue;
+    if (
+      !slotMatchesCohortFilter(slot, {
+        division: params.division,
+        batch: params.batch,
+      })
+    ) {
+      continue;
+    }
 
     const ex = exceptionBySlotId.get(slot.id);
     if (ex?.type === "cancelled") continue;
@@ -303,10 +288,12 @@ export function getScheduledSessionsForHolidayDate(params: {
 
   for (const extra of extraExceptions) {
     if (
-      !slotMatchesCohort(
+      !slotMatchesCohortFilter(
         { division: extra.division, batch: extra.batch },
-        params.division,
-        params.batch,
+        {
+          division: params.division,
+          batch: params.batch,
+        },
       )
     ) {
       continue;

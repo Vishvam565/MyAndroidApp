@@ -8,6 +8,7 @@ import {
   query,
   runTransaction,
   serverTimestamp,
+  setDoc,
   where,
   writeBatch,
   type DocumentData,
@@ -268,6 +269,9 @@ const ALLOWED_COLLECTION_KEYS: Record<SyncCollectionName, ReadonlySet<string>> =
     'batch',
     'slotType',
     'isVerified',
+    'effectiveFrom',
+    'effectiveTo',
+    'timetableVersion',
     'createdAt',
     'updatedAt',
     'deletedAt',
@@ -410,6 +414,7 @@ export function normalizeCloudDocPayload(params: {
   cloudMeta?: CloudDocMeta;
   isDelete?: boolean;
   includeServerTimestamp?: boolean;
+  forCleanSet?: boolean;
 }): Record<string, unknown> {
   const { collection: col, docId, userId, deviceId, cloudMeta, isDelete } = params;
   const sanitized = stripUndefinedFields({ ...params.rawPayload });
@@ -514,9 +519,24 @@ export function normalizeCloudDocPayload(params: {
     clampOptionalStringField(sanitized, 'faculty', 120);
     clampOptionalStringField(sanitized, 'division', 32);
     clampOptionalStringField(sanitized, 'batch', 32);
-    sanitizeOptionalEnumField(sanitized, 'slotType', ['lecture', 'lab', 'tutorial']);
+    sanitizeOptionalEnumField(sanitized, 'slotType', ['lecture', 'lab', 'tutorial', 'activity']);
     if (sanitized.isVerified !== undefined && sanitized.isVerified !== null) {
       sanitized.isVerified = Boolean(sanitized.isVerified);
+    }
+    if (typeof sanitized.effectiveFrom === 'string' && STRICT_ISO_DATE_RE.test(sanitized.effectiveFrom.trim())) {
+      sanitized.effectiveFrom = sanitized.effectiveFrom.trim();
+    } else {
+      delete sanitized.effectiveFrom;
+    }
+    if (typeof sanitized.effectiveTo === 'string' && STRICT_ISO_DATE_RE.test(sanitized.effectiveTo.trim())) {
+      sanitized.effectiveTo = sanitized.effectiveTo.trim();
+    } else {
+      delete sanitized.effectiveTo;
+    }
+    if (typeof sanitized.timetableVersion === 'number' && Number.isFinite(sanitized.timetableVersion) && sanitized.timetableVersion >= 1) {
+      sanitized.timetableVersion = Math.trunc(sanitized.timetableVersion);
+    } else {
+      delete sanitized.timetableVersion;
     }
   } else if (col === 'holidays') {
     sanitized.semesterId = clampString(sanitized.semesterId, 128, isDeletedDoc ? '' : 'sem-default');
@@ -545,14 +565,27 @@ export function normalizeCloudDocPayload(params: {
     clampOptionalStringField(sanitized, 'division', 32);
     clampOptionalStringField(sanitized, 'batch', 32);
     clampOptionalStringField(sanitized, 'reason', 300);
-    sanitizeOptionalEnumField(sanitized, 'slotType', ['lecture', 'lab', 'tutorial']);
+    sanitizeOptionalEnumField(sanitized, 'slotType', ['lecture', 'lab', 'tutorial', 'activity']);
   } else if (col === 'attendanceRecords') {
     const [keyDate = '', ...keySlotParts] = docId.split('__');
     const keySlotId = keySlotParts.join('__');
-    if (cloudMeta?.date) sanitized.date = cloudMeta.date;
-    if (cloudMeta?.slotId) sanitized.slotId = cloudMeta.slotId;
-    sanitized.date = sanitizeIsoDate(sanitized.date ?? keyDate, sanitizeIsoDate(keyDate, updatedAt.slice(0, 10)));
-    sanitized.slotId = clampString(sanitized.slotId, 128, clampString(keySlotId, 128, 'slot'));
+    const hasCanonicalKey = STRICT_ISO_DATE_RE.test(keyDate) && keySlotId.length > 0;
+    if (hasCanonicalKey) {
+      sanitized.date = keyDate;
+      sanitized.slotId = keySlotId;
+    } else {
+      if (cloudMeta?.date) sanitized.date = cloudMeta.date;
+      if (cloudMeta?.slotId) sanitized.slotId = cloudMeta.slotId;
+      sanitized.date = sanitizeIsoDate(
+        sanitized.date ?? keyDate,
+        sanitizeIsoDate(keyDate, updatedAt.slice(0, 10)),
+      );
+      sanitized.slotId = clampString(
+        sanitized.slotId,
+        128,
+        clampString(keySlotId, 128, 'slot'),
+      );
+    }
     sanitized.id = clampString(sanitized.id, 160, clampString(docId, 160, 'att'));
     if ((!sanitized.semesterId || sanitized.semesterId === '') && cloudMeta?.semesterId) {
       sanitized.semesterId = cloudMeta.semesterId;
@@ -572,7 +605,7 @@ export function normalizeCloudDocPayload(params: {
     clampOptionalStringField(sanitized, 'subjectCode', 48);
     clampOptionalStringField(sanitized, 'subjectName', 180);
     clampOptionalStringField(sanitized, 'notes', 500);
-    sanitizeOptionalEnumField(sanitized, 'slotType', ['lecture', 'lab', 'tutorial']);
+    sanitizeOptionalEnumField(sanitized, 'slotType', ['lecture', 'lab', 'tutorial', 'activity']);
     sanitized.markedAt = toStrictIsoTimestamp(sanitized.markedAt, createdAt);
     if (typeof sanitized.serverUpdatedAt === 'string') {
       sanitized.serverUpdatedAt = toStrictIsoTimestamp(sanitized.serverUpdatedAt, updatedAt);
@@ -600,7 +633,11 @@ export function normalizeCloudDocPayload(params: {
     ownerUid: userId,
     deviceId: resolvedDeviceId,
     revision,
-    deletedAt: deletedIso ?? deleteField(),
+    ...(deletedIso
+      ? { deletedAt: deletedIso }
+      : params.forCleanSet
+        ? {}
+        : { deletedAt: deleteField() }),
     ...(params.includeServerTimestamp !== false ? { cloudSyncedAt: serverTimestamp() } : {}),
   });
 }
@@ -608,7 +645,9 @@ export function normalizeCloudDocPayload(params: {
 function parseOutboxPayload(
   item: SyncOutboxItem,
   deviceId: string,
+  userId: string,
   cloudMeta?: CloudDocMeta,
+  forCleanSet = false,
 ): Record<string, unknown> {
   const now = item.clientUpdatedAt || new Date().toISOString();
   let parsed: Record<string, unknown> = {};
@@ -624,7 +663,7 @@ function parseOutboxPayload(
   return normalizeCloudDocPayload({
     collection: item.collection,
     docId: item.docId,
-    userId: item.ownerUid,
+    userId,
     rawPayload: {
       ...parsed,
       revision: typeof parsed.revision === 'number' ? parsed.revision : item.revision,
@@ -634,6 +673,7 @@ function parseOutboxPayload(
     cloudMeta,
     isDelete: item.operation === 'delete',
     includeServerTimestamp: item.collection !== 'attendanceRecords',
+    forCleanSet,
   });
 }
 
@@ -736,21 +776,218 @@ async function commitAttendanceWithTransaction(params: {
           ? wirePayload.deviceId
           : params.localDeviceId,
       includeServerTimestamp: true,
+      forCleanSet: true,
     });
     txnPayload.revision = effectiveRev;
     txnPayload.baseRevision = effectiveRev;
 
-    txn.set(ref, txnPayload, { merge: true });
+    txn.set(ref, txnPayload);
   });
 
   lastLocalCloudWriteAtMs = Date.now();
   return effectiveRev;
 }
 
-function assertAuthenticatedOwner(userId: string): void {
+function formatDocPathForError(
+  userId: string,
+  collectionName: SyncCollectionName,
+  docId: string,
+): string {
+  if (collectionName === 'profile') return `users/${userId}/meta/profile`;
+  if (collectionName === 'settings') return `users/${userId}/meta/settings`;
+  return `users/${userId}/${collectionName}/${docId}`;
+}
+
+async function ensureAuthenticatedOwner(
+  userId: string,
+  forceRefreshToken = false,
+): Promise<void> {
   const auth = getFirebaseAuth();
-  if (!auth?.currentUser || auth.currentUser.uid !== userId) {
-    throw new SyncAuthRequiredError('Please sign in again before syncing with Cloud Sync.');
+  const currentUser = auth?.currentUser;
+  if (!currentUser || currentUser.uid !== userId) {
+    throw new SyncAuthRequiredError(
+      'Please sign in again before syncing with Cloud Sync.',
+    );
+  }
+  if (typeof currentUser.getIdToken === 'function') {
+    try {
+      await currentUser.getIdToken(forceRefreshToken);
+    } catch (err) {
+      const classified = classifyFirestoreSyncError(err);
+      if (classified.kind === 'auth') {
+        throw new SyncAuthRequiredError(classified.message);
+      }
+      throw new SyncAuthRequiredError(
+        'Your Cloud Sync session expired. Please sign in again; local data remains safe.',
+      );
+    }
+  }
+}
+
+function enrichSyncErrorWithPath(
+  userId: string,
+  collectionName: SyncCollectionName,
+  docId: string,
+  classified: { kind: 'transient' | 'auth' | 'permanent'; message: string },
+): string {
+  if (classified.kind !== 'permanent') return classified.message;
+  const path = formatDocPathForError(userId, collectionName, docId);
+  return `${classified.message} [${path}]`;
+}
+
+interface BatchWriteEntry {
+  collection: SyncCollectionName;
+  docId: string;
+  data: Record<string, unknown>;
+  outboxRef?: OutboxCommitRef;
+  attempts: number;
+  failureEntry?: {
+    collection: SyncCollectionName;
+    docId: string;
+    operation: 'upsert' | 'delete';
+    payload: Record<string, unknown>;
+    clientUpdatedAt: string;
+    revision: number;
+  };
+}
+
+async function commitDocChunkWithIsolation(params: {
+  db: Firestore;
+  userId: string;
+  entries: readonly BatchWriteEntry[];
+  mode: 'outbox' | 'reconcile';
+  extraCompleteRefs?: readonly OutboxCommitRef[];
+}): Promise<{ pushedCount: number; firstErrorMessage: string | null }> {
+  const { db, userId, entries, mode, extraCompleteRefs = [] } = params;
+  if (entries.length === 0) {
+    if (extraCompleteRefs.length > 0) {
+      await markOutboxItemsCompleted(userId, extraCompleteRefs);
+    }
+    return { pushedCount: 0, firstErrorMessage: null };
+  }
+
+  const recordFailures = async (
+    failedEntries: readonly BatchWriteEntry[],
+    errorMessage: string,
+    permanent: boolean,
+  ) => {
+    const maxAttemptsSeen = failedEntries.reduce(
+      (m, e) => Math.max(m, e.attempts),
+      0,
+    );
+    const backoffMs = computeBackoffDelayMs(maxAttemptsSeen + 1);
+    const nextRetryAt = permanent
+      ? null
+      : new Date(Date.now() + backoffMs).toISOString();
+
+    if (mode === 'outbox') {
+      const refsToFail = failedEntries
+        .map((e) => e.outboxRef)
+        .filter((r): r is OutboxCommitRef => Boolean(r));
+      await recordOutboxRetryFailure(userId, refsToFail, {
+        errorMessage,
+        permanent,
+        nextRetryAt,
+      });
+    } else {
+      const upsertList = failedEntries
+        .map((e) => e.failureEntry)
+        .filter((f): f is NonNullable<BatchWriteEntry['failureEntry']> => Boolean(f));
+      await upsertOutboxFailures(userId, upsertList, {
+        errorMessage,
+        permanent,
+        nextRetryAt,
+      });
+    }
+  };
+
+  try {
+    const batch = writeBatch(db);
+    for (const entry of entries) {
+      const ref = resolveDocRef(db, userId, entry.collection, entry.docId);
+      batch.set(ref, entry.data);
+    }
+    await batch.commit();
+    lastLocalCloudWriteAtMs = Date.now();
+    const refsToComplete = [
+      ...extraCompleteRefs,
+      ...entries
+        .map((e) => e.outboxRef)
+        .filter((r): r is OutboxCommitRef => Boolean(r)),
+    ];
+    if (refsToComplete.length > 0) {
+      await markOutboxItemsCompleted(userId, refsToComplete);
+    }
+    return { pushedCount: entries.length, firstErrorMessage: null };
+  } catch (batchErr) {
+    const batchClassified = classifyFirestoreSyncError(batchErr);
+    if (batchClassified.kind === 'auth') {
+      await recordFailures(entries, batchClassified.message, false);
+      throw new SyncAuthRequiredError(batchClassified.message);
+    }
+
+    // Before marking any document as failed_permanent on permission-denied,
+    // verify/refresh the Firebase ID token so expired sessions don't poison outbox.
+    if (batchClassified.kind === 'permanent') {
+      await ensureAuthenticatedOwner(userId, true);
+    }
+
+    // Isolate failures per document so one rejected doc never poisons all others in the batch.
+    if (entries.length > 1 && batchClassified.kind === 'permanent') {
+      let pushedCount = 0;
+      let firstErrorMessage: string | null = null;
+      const completedRefs: OutboxCommitRef[] = [...extraCompleteRefs];
+
+      for (const entry of entries) {
+        const ref = resolveDocRef(db, userId, entry.collection, entry.docId);
+        try {
+          await setDoc(ref, entry.data);
+          lastLocalCloudWriteAtMs = Date.now();
+          pushedCount += 1;
+          if (entry.outboxRef) {
+            completedRefs.push(entry.outboxRef);
+          }
+        } catch (itemErr) {
+          const itemClassified = classifyFirestoreSyncError(itemErr);
+          if (itemClassified.kind === 'auth') {
+            throw new SyncAuthRequiredError(itemClassified.message);
+          }
+          const detailedMsg = enrichSyncErrorWithPath(
+            userId,
+            entry.collection,
+            entry.docId,
+            itemClassified,
+          );
+          if (!firstErrorMessage) {
+            firstErrorMessage = detailedMsg;
+          }
+          await recordFailures(
+            [entry],
+            detailedMsg,
+            itemClassified.kind === 'permanent',
+          );
+        }
+      }
+
+      if (completedRefs.length > 0) {
+        await markOutboxItemsCompleted(userId, completedRefs);
+      }
+      return { pushedCount, firstErrorMessage };
+    }
+
+    const first = entries[0]!;
+    const detailedMsg = enrichSyncErrorWithPath(
+      userId,
+      first.collection,
+      first.docId,
+      batchClassified,
+    );
+    await recordFailures(
+      entries,
+      detailedMsg,
+      batchClassified.kind === 'permanent',
+    );
+    return { pushedCount: 0, firstErrorMessage: detailedMsg };
   }
 }
 
@@ -758,7 +995,7 @@ export async function flushOutboxToFirestore(
   userId: string,
   options: { includeExhausted?: boolean } = {},
 ): Promise<number> {
-  assertAuthenticatedOwner(userId);
+  await ensureAuthenticatedOwner(userId);
   const db = getFirebaseFirestore();
   if (!db) {
     throw new Error('Cloud sync is not configured.');
@@ -774,6 +1011,7 @@ export async function flushOutboxToFirestore(
 
   const deviceId = await getInstallDeviceId();
   let pushed = 0;
+  let firstBatchOrItemError: string | null = null;
 
   const attItems = items.filter((item) => item.collection === 'attendanceRecords');
   const batchItems = items.filter((item) => item.collection !== 'attendanceRecords');
@@ -795,39 +1033,58 @@ export async function flushOutboxToFirestore(
       const existingSnaps = await Promise.all(
         chunk.map((item) => getDoc(resolveDocRef(db, userId, item.collection, item.docId))),
       );
-      const batch = writeBatch(db);
-      let writtenCount = 0;
+      const writeEntries: BatchWriteEntry[] = [];
+      const skippedNewerCloudRefs: OutboxCommitRef[] = [];
 
       for (let idx = 0; idx < chunk.length; idx++) {
         const item = chunk[idx];
-        const ref = resolveDocRef(db, userId, item.collection, item.docId);
         const snap = existingSnaps[idx];
+        const itemRef = refs[idx];
         if (snap?.exists()) {
           const rawCloud = snap.data() as Record<string, unknown>;
           const cloudUpdatedAt =
             typeof rawCloud.updatedAt === 'string' ? rawCloud.updatedAt : undefined;
           // Prevent stale queued writes from overwriting strictly newer cloud data.
           if (cloudUpdatedAt && compareIsoTimestamps(cloudUpdatedAt, item.clientUpdatedAt) > 0) {
+            skippedNewerCloudRefs.push(itemRef);
             continue;
           }
           const cloudMeta = extractCloudDocMeta(rawCloud);
-          const data = parseOutboxPayload(item, deviceId, cloudMeta);
-          batch.set(ref, data, { merge: true });
-          writtenCount += 1;
+          const data = parseOutboxPayload(item, deviceId, userId, cloudMeta, true);
+          writeEntries.push({
+            collection: item.collection,
+            docId: item.docId,
+            data,
+            outboxRef: itemRef,
+            attempts: item.attempts,
+          });
         } else {
-          const data = parseOutboxPayload(item, deviceId, undefined);
-          batch.set(ref, data, { merge: true });
-          writtenCount += 1;
+          const data = parseOutboxPayload(item, deviceId, userId, undefined, true);
+          writeEntries.push({
+            collection: item.collection,
+            docId: item.docId,
+            data,
+            outboxRef: itemRef,
+            attempts: item.attempts,
+          });
         }
       }
 
-      if (writtenCount > 0) {
-        await batch.commit();
-        lastLocalCloudWriteAtMs = Date.now();
-        pushed += writtenCount;
+      const batchRes = await commitDocChunkWithIsolation({
+        db,
+        userId,
+        entries: writeEntries,
+        mode: 'outbox',
+        extraCompleteRefs: skippedNewerCloudRefs,
+      });
+      pushed += batchRes.pushedCount;
+      if (batchRes.firstErrorMessage && !firstBatchOrItemError) {
+        firstBatchOrItemError = batchRes.firstErrorMessage;
       }
-      await markOutboxItemsCompleted(userId, refs);
     } catch (err) {
+      if (err instanceof SyncAuthRequiredError) {
+        throw err;
+      }
       const classified = classifyFirestoreSyncError(err);
       const maxAttemptsSeen = chunk.reduce((m, item) => Math.max(m, item.attempts), 0);
       const backoffMs = computeBackoffDelayMs(maxAttemptsSeen + 1);
@@ -845,7 +1102,9 @@ export async function flushOutboxToFirestore(
       if (classified.kind === 'auth') {
         throw new SyncAuthRequiredError(classified.message);
       }
-      throw new Error(classified.message);
+      if (!firstBatchOrItemError) {
+        firstBatchOrItemError = classified.message;
+      }
     }
   }
 
@@ -874,7 +1133,7 @@ export async function flushOutboxToFirestore(
         : typeof parsedLocal.baseRevision === 'number'
           ? parsedLocal.baseRevision
           : 0;
-    const payload = parseOutboxPayload(item, deviceId);
+    const payload = parseOutboxPayload(item, deviceId, userId, undefined, true);
 
     try {
       await enqueueSlotWrite(item.docId, () =>
@@ -920,6 +1179,15 @@ export async function flushOutboxToFirestore(
       }
 
       const classified = classifyFirestoreSyncError(err);
+      if (classified.kind === 'permanent') {
+        await ensureAuthenticatedOwner(userId, true);
+      }
+      const detailedMsg = enrichSyncErrorWithPath(
+        userId,
+        item.collection,
+        item.docId,
+        classified,
+      );
       const backoffMs = computeBackoffDelayMs(item.attempts + 1);
       const nextRetryAt =
         classified.kind === 'permanent'
@@ -927,7 +1195,7 @@ export async function flushOutboxToFirestore(
           : new Date(Date.now() + backoffMs).toISOString();
 
       await recordOutboxRetryFailure(userId, [ref], {
-        errorMessage: classified.message,
+        errorMessage: detailedMsg,
         permanent: classified.kind === 'permanent',
         nextRetryAt,
       });
@@ -935,8 +1203,14 @@ export async function flushOutboxToFirestore(
       if (classified.kind === 'auth') {
         throw new SyncAuthRequiredError(classified.message);
       }
-      throw new Error(classified.message);
+      if (!firstBatchOrItemError) {
+        firstBatchOrItemError = detailedMsg;
+      }
     }
+  }
+
+  if (firstBatchOrItemError) {
+    throw new Error(firstBatchOrItemError);
   }
 
   return pushed;
@@ -1177,12 +1451,13 @@ async function pushDirtyReconciledItems(
     }
   }
 
+  let firstReconcileError: string | null = null;
+
   for (let i = 0; i < batchItems.length; i += BATCH_LIMIT) {
     const chunk = batchItems.slice(i, i + BATCH_LIMIT);
-    const batch = writeBatch(db);
-    for (const item of chunk) {
-      const ref = resolveDocRef(db, userId, item.collection, item.docId);
+    const writeEntries: BatchWriteEntry[] = chunk.map((item) => {
       const cloudMeta = cloudMetaMap.get(cloudMetaKey(item.collection, item.docId));
+      const existing = outboxByKey.get(`${item.collection}:${item.docId}`);
       const wirePayload = normalizeCloudDocPayload({
         collection: item.collection,
         docId: item.docId,
@@ -1192,49 +1467,35 @@ async function pushDirtyReconciledItems(
         cloudMeta,
         isDelete: typeof item.payload.deletedAt === 'string',
         includeServerTimestamp: true,
+        forCleanSet: true,
       });
-      batch.set(ref, wirePayload, { merge: true });
-    }
-    try {
-      await batch.commit();
-      lastLocalCloudWriteAtMs = Date.now();
-      const clearedRefs: OutboxCommitRef[] = [];
-      for (const item of chunk) {
-        const existing = outboxByKey.get(`${item.collection}:${item.docId}`);
-        if (existing) {
-          clearedRefs.push({
-            opId: existing.opId,
-            clientUpdatedAt: existing.clientUpdatedAt,
-            revision: existing.revision,
-            collection: existing.collection,
-            docId: existing.docId,
-          });
-        }
-      }
-      if (clearedRefs.length > 0) {
-        await markOutboxItemsCompleted(userId, clearedRefs);
-      }
-      total += chunk.length;
-    } catch (err) {
-      const classified = classifyFirestoreSyncError(err);
-      const maxAttempts = chunk.reduce((m, item) => {
-        const prev = outboxByKey.get(`${item.collection}:${item.docId}`);
-        return Math.max(m, prev?.attempts ?? 0);
-      }, 0);
-      const backoffMs = computeBackoffDelayMs(maxAttempts + 1);
-      await upsertOutboxFailures(
-        userId,
-        chunk.map(toOutboxFailureEntry),
-        {
-          errorMessage: classified.message,
-          permanent: classified.kind === 'permanent',
-          nextRetryAt:
-            classified.kind === 'permanent'
-              ? null
-              : new Date(Date.now() + backoffMs).toISOString(),
-        },
-      );
-      throw err;
+      return {
+        collection: item.collection,
+        docId: item.docId,
+        data: wirePayload,
+        outboxRef: existing
+          ? {
+              opId: existing.opId,
+              clientUpdatedAt: existing.clientUpdatedAt,
+              revision: existing.revision,
+              collection: existing.collection,
+              docId: existing.docId,
+            }
+          : undefined,
+        attempts: existing?.attempts ?? 0,
+        failureEntry: toOutboxFailureEntry(item),
+      };
+    });
+
+    const res = await commitDocChunkWithIsolation({
+      db,
+      userId,
+      entries: writeEntries,
+      mode: 'reconcile',
+    });
+    total += res.pushedCount;
+    if (res.firstErrorMessage && !firstReconcileError) {
+      firstReconcileError = res.firstErrorMessage;
     }
   }
 
@@ -1308,13 +1569,25 @@ async function pushDirtyReconciledItems(
         continue;
       }
       const classified = classifyFirestoreSyncError(err);
+      if (classified.kind === 'auth') {
+        throw new SyncAuthRequiredError(classified.message);
+      }
+      if (classified.kind === 'permanent') {
+        await ensureAuthenticatedOwner(userId, true);
+      }
+      const detailedMsg = enrichSyncErrorWithPath(
+        userId,
+        item.collection,
+        item.docId,
+        classified,
+      );
       const prev = outboxByKey.get(`${item.collection}:${item.docId}`);
       const backoffMs = computeBackoffDelayMs((prev?.attempts ?? 0) + 1);
       await upsertOutboxFailures(
         userId,
         [toOutboxFailureEntry(item)],
         {
-          errorMessage: classified.message,
+          errorMessage: detailedMsg,
           permanent: classified.kind === 'permanent',
           nextRetryAt:
             classified.kind === 'permanent'
@@ -1322,18 +1595,24 @@ async function pushDirtyReconciledItems(
               : new Date(Date.now() + backoffMs).toISOString(),
         },
       );
-      throw err;
+      if (!firstReconcileError) {
+        firstReconcileError = detailedMsg;
+      }
     }
   }
 
-  return { pushedCount: total, transactionConflicts, skippedPermanentError };
+  return {
+    pushedCount: total,
+    transactionConflicts,
+    skippedPermanentError: firstReconcileError ?? skippedPermanentError,
+  };
 }
 
 async function runFullSyncInternal(
   userId: string,
   options: { forceFullPull?: boolean; includeExhausted?: boolean } = {},
 ): Promise<SyncRunResult> {
-  assertAuthenticatedOwner(userId);
+  await ensureAuthenticatedOwner(userId);
   const db = getFirebaseFirestore();
   if (!db) {
     throw new Error('Cloud sync is not configured.');
@@ -1582,7 +1861,7 @@ export async function syncResolvedConflictRecord(
   userId: string,
   resolved: AttendanceRecord,
 ): Promise<AttendanceRecord> {
-  assertAuthenticatedOwner(userId);
+  await ensureAuthenticatedOwner(userId);
   const db = getFirebaseFirestore();
   if (!db) {
     throw new Error('Cloud sync is not configured.');

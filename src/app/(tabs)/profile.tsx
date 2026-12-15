@@ -30,6 +30,8 @@ import { useAttendance } from "@/context/AttendanceContext";
 import { buildBackupPayload, parseBackupJson } from "@/services/storage";
 import { getTodayISODate } from "@/utils/date";
 import {
+  extractAcademicStartYear,
+  formatAcademicYearFourYearRange,
   getProfileInitials,
   validateStudentProfileInput,
 } from "@/utils/profileValidation";
@@ -80,9 +82,11 @@ export default function ProfileScreen() {
   const [semester, setSemester] = useState(profile?.semester ?? "");
   const [division, setDivision] = useState(profile?.division ?? "");
   const [batch, setBatch] = useState(profile?.batch ?? "");
-  const [academicYear, setAcademicYear] = useState(
-    profile?.academicYear ?? "2026-27",
+  const [academicStartYear, setAcademicStartYear] = useState(
+    extractAcademicStartYear(profile?.academicYear ?? "2025-2029"),
   );
+  const computedAcademicYear =
+    formatAcademicYearFourYearRange(academicStartYear);
   const [semesterStartDate, setSemesterStartDate] = useState(
     activeSemester?.startDate ?? getTodayISODate(),
   );
@@ -98,7 +102,9 @@ export default function ProfileScreen() {
     setSemester(profile?.semester ?? "");
     setDivision(profile?.division ?? "");
     setBatch(profile?.batch ?? "");
-    setAcademicYear(profile?.academicYear ?? "2026-27");
+    setAcademicStartYear(
+      extractAcademicStartYear(profile?.academicYear ?? "2025-2029"),
+    );
     setSemesterStartDate(activeSemester?.startDate ?? getTodayISODate());
     setTarget(profile?.defaultTargetPercentage ?? DEFAULT_ATTENDANCE_TARGET);
     setProfileError(null);
@@ -106,6 +112,14 @@ export default function ProfileScreen() {
   };
 
   const handleSaveProfile = () => {
+    const formattedAcademicYear =
+      formatAcademicYearFourYearRange(academicStartYear);
+    if (!formattedAcademicYear) {
+      setProfileError(
+        "Enter a valid 4-digit academic start year (e.g. 2025 for 2025-2029).",
+      );
+      return;
+    }
     const cleanStart = semesterStartDate.trim();
     if (cleanStart && !/^\d{4}-\d{2}-\d{2}$/.test(cleanStart)) {
       setProfileError("Semester start date must be YYYY-MM-DD (e.g. 2026-12-14).");
@@ -118,7 +132,7 @@ export default function ProfileScreen() {
       semester,
       division,
       batch,
-      academicYear,
+      academicYear: formattedAcademicYear,
       defaultTargetPercentage: target,
     });
     if (!res.isValid) {
@@ -268,7 +282,7 @@ export default function ProfileScreen() {
           </Text>
           <Text style={[styles.meta, { color: p.textMuted }]}>
             {profile
-              ? `${profile.department} • ${profile.semester} • Div ${profile.division} / ${profile.batch}`
+              ? `${profile.department} • ${profile.semester} • ${profile.academicYear} • Div ${profile.division} / ${profile.batch}`
               : "Tap Edit to set academic details"}
           </Text>
         </View>
@@ -611,37 +625,55 @@ export default function ProfileScreen() {
                   },
                 ]}
               />
-              <View style={{ flexDirection: "row", gap: 8 }}>
-                <TextInput
-                  value={semester}
-                  onChangeText={setSemester}
-                  placeholder="Semester"
-                  placeholderTextColor={p.textMuted}
-                  style={[
-                    styles.input,
-                    {
-                      flex: 1,
-                      backgroundColor: p.cardMuted,
-                      borderColor: p.border,
-                      color: p.text,
-                    },
-                  ]}
-                />
-                <TextInput
-                  value={academicYear}
-                  onChangeText={setAcademicYear}
-                  placeholder="2026-27"
-                  placeholderTextColor={p.textMuted}
-                  style={[
-                    styles.input,
-                    {
-                      flex: 1,
-                      backgroundColor: p.cardMuted,
-                      borderColor: p.border,
-                      color: p.text,
-                    },
-                  ]}
-                />
+              <TextInput
+                value={semester}
+                onChangeText={setSemester}
+                placeholder="Semester"
+                placeholderTextColor={p.textMuted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: p.cardMuted,
+                    borderColor: p.border,
+                    color: p.text,
+                  },
+                ]}
+              />
+              <View style={{ gap: 4 }}>
+                <Text style={[styles.prefSub, { color: p.textSecondary }]}>
+                  Academic Start Year (4-Year Span)
+                </Text>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                  }}
+                >
+                  <TextInput
+                    value={academicStartYear}
+                    onChangeText={(v) =>
+                      setAcademicStartYear(v.replace(/\D/g, "").slice(0, 4))
+                    }
+                    placeholder="Start Year (e.g. 2025)"
+                    placeholderTextColor={p.textMuted}
+                    keyboardType="number-pad"
+                    maxLength={4}
+                    style={[
+                      styles.input,
+                      {
+                        flex: 1,
+                        backgroundColor: p.cardMuted,
+                        borderColor: p.border,
+                        color: p.text,
+                      },
+                    ]}
+                  />
+                  <Badge
+                    label={computedAcademicYear ?? "YYYY-YYYY"}
+                    tone={computedAcademicYear ? "primary" : "neutral"}
+                  />
+                </View>
               </View>
               <View style={{ flexDirection: "row", gap: 8 }}>
                 <TextInput

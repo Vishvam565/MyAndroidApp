@@ -579,7 +579,9 @@ export function buildAttendanceReportHtml(report: AttendanceReportData): string 
           ? 'Lab'
           : session.slotType === 'tutorial'
             ? 'Tutorial'
-            : 'Theory';
+            : session.slotType === 'activity'
+              ? 'Activity'
+              : 'Theory';
       return `<tr>
         <td>${escapeHtml(formatReadableDate(session.date))}</td>
         <td>${escapeHtml(session.dayLabel)}</td>

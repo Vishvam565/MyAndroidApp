@@ -29,12 +29,41 @@ export interface ProfileValidationResult {
   normalized: NormalizedStudentProfileInput;
 }
 
+export const ACADEMIC_YEAR_SPAN_YEARS = 4;
+
 const ACADEMIC_YEAR_PATTERN = /^(\d{4})-(\d{2}|\d{4})$/;
+const FOUR_DIGIT_YEAR_PATTERN = /^\d{4}$/;
+
+export function formatAcademicYearFourYearRange(
+  startYearInput: string,
+  spanYears = ACADEMIC_YEAR_SPAN_YEARS,
+): string | null {
+  const clean = startYearInput.trim();
+  if (!FOUR_DIGIT_YEAR_PATTERN.test(clean)) {
+    return null;
+  }
+  const startYear = Number(clean);
+  if (!Number.isInteger(startYear) || startYear < 1990 || startYear > 2100) {
+    return null;
+  }
+  return `${startYear}-${startYear + spanYears}`;
+}
+
+export function extractAcademicStartYear(value?: string): string {
+  const clean = (value ?? '').trim();
+  const match = /^(\d{4})(?:-\d{2,4})?$/.exec(clean);
+  if (match?.[1]) {
+    return match[1];
+  }
+  return String(new Date().getFullYear());
+}
 
 export function normalizeStudentProfileInput(
   input: StudentProfileInput,
 ): NormalizedStudentProfileInput {
   const trimmedName = input.studentName?.trim();
+  const rawYear = input.academicYear.trim();
+  const expandedYear = formatAcademicYearFourYearRange(rawYear) ?? rawYear;
 
   return {
     studentName: trimmedName ? trimmedName : undefined,
@@ -43,7 +72,7 @@ export function normalizeStudentProfileInput(
     semester: input.semester.trim(),
     division: input.division.trim(),
     batch: input.batch.trim(),
-    academicYear: input.academicYear.trim(),
+    academicYear: expandedYear,
     defaultTargetPercentage: Math.min(
       95,
       Math.max(50, input.defaultTargetPercentage ?? DEFAULT_ATTENDANCE_TARGET),
@@ -84,21 +113,23 @@ export function validateStudentProfileInput(input: StudentProfileInput): Profile
   }
 
   if (!normalized.academicYear) {
-    errors.academicYear = 'Enter the academic year (e.g., 2026-27).';
+    errors.academicYear = 'Enter the academic start year (e.g., 2025 for 2025-2029).';
   } else {
     const match = ACADEMIC_YEAR_PATTERN.exec(normalized.academicYear);
     if (!match) {
-      errors.academicYear = 'Use format YYYY-YY or YYYY-YYYY (e.g., 2026-27).';
+      errors.academicYear = 'Use format YYYY-YYYY (e.g., 2025-2029) or YYYY-YY (e.g., 2026-27).';
     } else {
       const startYear = Number(match[1]);
       const endRaw = match[2] ?? '';
-      const expectedShort = String((startYear + 1) % 100).padStart(2, '0');
-      const expectedFull = String(startYear + 1);
-      if (
-        (endRaw.length === 2 && endRaw !== expectedShort) ||
-        (endRaw.length === 4 && endRaw !== expectedFull)
-      ) {
-        errors.academicYear = `Academic year end should follow ${startYear}-${expectedShort}.`;
+      const expectedShort1 = String((startYear + 1) % 100).padStart(2, '0');
+      const expectedFull1 = String(startYear + 1);
+      const expectedFull4 = String(startYear + ACADEMIC_YEAR_SPAN_YEARS);
+      const isValidShort1 = endRaw.length === 2 && endRaw === expectedShort1;
+      const isValidFull =
+        endRaw.length === 4 &&
+        (endRaw === expectedFull4 || endRaw === expectedFull1);
+      if (!isValidShort1 && !isValidFull) {
+        errors.academicYear = `Use a 4-year span (${startYear}-${expectedFull4}) or ${startYear}-${expectedShort1}.`;
       }
     }
   }

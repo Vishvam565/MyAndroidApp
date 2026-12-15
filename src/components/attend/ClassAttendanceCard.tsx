@@ -133,7 +133,9 @@ export const ClassAttendanceCard = React.memo(function ClassAttendanceCard({
                     ? "Lab"
                     : item.slotType === "tutorial"
                       ? "Tut"
-                      : "Theory"
+                      : item.slotType === "activity"
+                        ? "Activity"
+                        : "Theory"
                 }
                 tone={item.isPractical ? "primary" : "neutral"}
               />
