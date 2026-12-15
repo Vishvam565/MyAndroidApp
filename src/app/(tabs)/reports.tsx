@@ -17,13 +17,12 @@ import {
 } from '@/components/attend/UiPrimitives';
 import { DEFAULT_ATTENDANCE_TARGET } from '@/constants/app';
 import { useAppPalette } from '@/constants/palette';
-import { useAttendance } from '@/context/AttendanceContext';
+import { useAttendanceData } from '@/context/AttendanceContext';
 import {
   buildAttendanceReport,
   DEFAULT_REPORT_FILTERS,
 } from '@/services/attendanceReportPdf';
 import type { SubjectAttendanceBreakdown } from '@/utils/attendanceCalculationEngine';
-import { getTodayISODate } from '@/utils/date';
 
 export default function ReportsScreen() {
   const p = useAppPalette();
@@ -31,11 +30,10 @@ export default function ReportsScreen() {
   const {
     state,
     activeSemester,
+    todayISO,
     isHydrated,
     storageError,
-  } = useAttendance();
-
-  const todayISO = getTodayISODate();
+  } = useAttendanceData();
   const report = useMemo(
     () =>
       buildAttendanceReport(
@@ -51,6 +49,15 @@ export default function ReportsScreen() {
 
   const overall = report.attendance.overall;
   const target = state.profile?.defaultTargetPercentage ?? DEFAULT_ATTENDANCE_TARGET;
+  const sortedSubjects = useMemo(
+    () =>
+      [...report.attendance.subjects].sort(
+        (a, b) =>
+          (a.subjectCode || a.subjectName).localeCompare(b.subjectCode || b.subjectName) ||
+          a.subjectName.localeCompare(b.subjectName),
+      ),
+    [report.attendance.subjects],
+  );
 
   const handleOpenSubject = useCallback(
     (subjectId: string) =>
@@ -79,7 +86,12 @@ export default function ReportsScreen() {
       style={{ flex: 1, backgroundColor: p.background }}
       contentContainerStyle={styles.container}
     >
-      <Text style={[styles.screenTitle, { color: p.text }]}>Attendance Reports</Text>
+      <View style={{ gap: 3 }}>
+        <Text style={[styles.screenTitle, { color: p.text }]}>Attendance Reports</Text>
+        <Text style={[styles.caption, { color: p.textSecondary }]}>
+          {activeSemester?.name ?? 'All Semesters'} · {report.reportPeriodLabel}
+        </Text>
+      </View>
 
       <Card style={{ gap: 12 }}>
         <View style={styles.summaryTop}>
@@ -102,7 +114,13 @@ export default function ReportsScreen() {
           </View>
           <Badge
             label={`${overall.presentCount}/${overall.totalEligibleSessions} present`}
-            tone={overall.isOnTrack ? 'success' : 'danger'}
+            tone={
+              !overall.hasEligibleSessions
+                ? 'neutral'
+                : overall.isOnTrack
+                  ? 'success'
+                  : 'danger'
+            }
           />
         </View>
         <ProgressBar value={overall.percentage} target={target} height={10} />
@@ -128,22 +146,34 @@ export default function ReportsScreen() {
             total={report.attendance.practical.totalEligibleSessions}
           />
         </View>
-        {overall.hasEligibleSessions && !overall.isOnTrack ? (
-          <Text style={[styles.warning, { color: p.danger }]}>
-            Low attendance: below your {overall.targetPercentage}% target.
+        {overall.hasEligibleSessions ? (
+          overall.isOnTrack ? (
+            <Text style={[styles.caption, { color: p.success, fontWeight: '700' }]}>
+              On track ({overall.safeBunks} safe bunk{overall.safeBunks === 1 ? '' : 's'} left above{' '}
+              {overall.targetPercentage}%).
+            </Text>
+          ) : (
+            <Text style={[styles.warning, { color: p.danger }]}>
+              Low attendance: attend {overall.classesNeededToRecover} more class
+              {overall.classesNeededToRecover === 1 ? '' : 'es'} to reach {overall.targetPercentage}%.
+            </Text>
+          )
+        ) : overall.pendingCount > 0 ? (
+          <Text style={[styles.caption, { color: p.textMuted }]}>
+            Unmarked sessions stay excluded until marked Present or Absent on the Attendance tab.
           </Text>
         ) : null}
       </Card>
 
       <SectionTitle title="Subject breakdown" />
-      {report.attendance.subjects.length === 0 ? (
+      {sortedSubjects.length === 0 ? (
         <EmptyState
           icon="bar-chart-outline"
           title="No attendance recorded"
           message="Record attendance to build a report."
         />
       ) : (
-        report.attendance.subjects.map((subject) => (
+        sortedSubjects.map((subject) => (
           <ReportSubjectCard
             key={subject.subjectId}
             subject={subject}
@@ -194,7 +224,12 @@ const ReportSubjectCard = React.memo(function ReportSubjectCard({
         <Text style={[styles.caption, { color: p.textSecondary }]}>
           Theory {subject.theory.totalEligibleSessions} · Practical{' '}
           {subject.practical.totalEligibleSessions} · {subject.overall.presentCount}P /{' '}
-          {subject.overall.absentCount}A · Target {subject.targetPercentage}%
+          {subject.overall.absentCount}A
+          {subject.overall.pendingCount > 0 ? ` · ${subject.overall.pendingCount} Unmarked` : ''}
+          {subject.overall.cancelledCount > 0
+            ? ` · ${subject.overall.cancelledCount} Cancelled`
+            : ''}{' '}
+          · Target {subject.targetPercentage}%
         </Text>
       </Card>
     </Pressable>

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { buildDailySchedule } from "../src/utils/scheduleEngine.ts";
+import {
+  buildDailyRecordStatusMap,
+  buildDailySchedule,
+} from "../src/utils/scheduleEngine.ts";
 import {
   buildEngineSessionsFromSchedule,
   calculateOverallAttendanceReport,
@@ -330,5 +333,50 @@ describe("daily timetable schedule", () => {
     assert.equal(report.overall.absentCount, 1);
     assert.equal(report.overall.cancelledCount, 1);
     assert.equal(report.overall.percentage, 66.67);
+  });
+
+  it("excludes soft-deleted records and picks highest revision in buildDailyRecordStatusMap", () => {
+    const map = buildDailyRecordStatusMap(
+      [
+        {
+          id: "2026-12-14__t1__CS101",
+          semesterId: mondaySemester.id,
+          subjectId: "sub-1",
+          slotId: "t1",
+          date: "2026-12-14",
+          status: "PRESENT",
+          deletedAt: "2026-12-14T11:00:00.000Z",
+          revision: 5,
+          markedAt: "2026-12-14T10:00:00.000Z",
+          updatedAt: "2026-12-14T11:00:00.000Z",
+        },
+        {
+          id: "2026-12-14__t2__CS102-old",
+          semesterId: mondaySemester.id,
+          subjectId: "sub-2",
+          slotId: "t2",
+          date: "2026-12-14",
+          status: "PRESENT",
+          revision: 2,
+          markedAt: "2026-12-14T10:00:00.000Z",
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+        {
+          id: "2026-12-14__t2__CS102-new",
+          semesterId: mondaySemester.id,
+          subjectId: "sub-2",
+          slotId: "t2",
+          date: "2026-12-14",
+          status: "ABSENT",
+          revision: 3,
+          markedAt: "2026-12-14T10:01:00.000Z",
+          updatedAt: "2026-12-14T10:01:00.000Z",
+        },
+      ],
+      "2026-12-14",
+    );
+
+    assert.equal(map.has("t1"), false);
+    assert.equal(map.get("t2"), "ABSENT");
   });
 });

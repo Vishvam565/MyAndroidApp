@@ -50,5 +50,9 @@ describe('authValidation input and Firebase error handling', () => {
       formatFirebaseAuthError({ code: 'auth/configuration-not-found' }),
       /unavailable for Cloud Sync/i,
     );
+    assert.match(
+      formatFirebaseAuthError({ code: 'auth/requires-recent-login' }),
+      /re-enter your password/i,
+    );
   });
 });

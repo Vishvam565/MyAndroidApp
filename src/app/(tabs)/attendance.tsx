@@ -13,23 +13,29 @@ import {
   EmptyState,
 } from '@/components/attend/UiPrimitives';
 import { useAppPalette } from '@/constants/palette';
-import { useAttendance } from '@/context/AttendanceContext';
+import {
+  useAttendanceActions,
+  useAttendanceData,
+} from '@/context/AttendanceContext';
 import type { AttendanceStatus } from '@/types/domain';
-import { getTodayISODate, parseISODateLocal, shiftISODate } from '@/utils/date';
-import { buildDailySchedule, type DailyClassItem } from '@/utils/scheduleEngine';
+import { parseISODateLocal, shiftISODate } from '@/utils/date';
+import {
+  buildDailyRecordStatusMap,
+  buildDailySchedule,
+  type DailyClassItem,
+} from '@/utils/scheduleEngine';
 
 export default function AttendanceScreen() {
   const p = useAppPalette();
   const router = useRouter();
+  const { state, todayISO } = useAttendanceData();
   const {
-    state,
     markAttendance,
     previewHoliday,
     markHoliday,
     removeHoliday,
-  } = useAttendance();
+  } = useAttendanceActions();
 
-  const todayISO = getTodayISODate();
   const [selectedDateISO, setSelectedDateISO] = useState(todayISO);
   const [holidayModalOpen, setHolidayModalOpen] = useState(false);
 
@@ -90,15 +96,10 @@ export default function AttendanceScreen() {
     ],
   );
 
-  const recordStatusMap = useMemo(() => {
-    const map = new Map<string, AttendanceStatus>();
-    for (const rec of state.attendanceRecords) {
-      if (rec.date === selectedDateISO) {
-        map.set(rec.slotId, rec.status);
-      }
-    }
-    return map;
-  }, [state.attendanceRecords, selectedDateISO]);
+  const recordStatusMap = useMemo(
+    () => buildDailyRecordStatusMap(state.attendanceRecords, selectedDateISO),
+    [state.attendanceRecords, selectedDateISO],
+  );
 
   return (
     <ScrollView

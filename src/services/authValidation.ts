@@ -58,6 +58,8 @@ export function formatFirebaseAuthError(error: unknown): string {
       return 'Network unavailable. Check your internet connection or continue offline.';
     case 'auth/too-many-requests':
       return 'Too many failed attempts. Please wait a moment and try again.';
+    case 'auth/requires-recent-login':
+      return 'For security, please re-enter your password before deleting your account.';
     default:
       return error instanceof Error ? error.message : 'Authentication failed. Please try again.';
   }

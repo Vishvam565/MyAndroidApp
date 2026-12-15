@@ -1956,18 +1956,74 @@ export async function syncWithFirestore(
 }
 
 /**
- * Listens for remote Cloud Firestore updates on the authenticated user's path
- * and ignores immediate local-echo bursts to prevent redundant Spark read usage.
+ * Deletes every cloud document owned by `userId` under `/users/{userId}` before
+ * Firebase Auth user deletion. Preserves strict owner check via ensureAuthenticatedOwner.
+ */
+export async function deleteAllUserCloudData(userId: string): Promise<number> {
+  const db = getFirebaseFirestore();
+  if (!db) {
+    throw new Error('Cloud sync is not configured.');
+  }
+  await ensureAuthenticatedOwner(userId, true);
+
+  const collectionNames = [
+    'meta',
+    'semesters',
+    'subjects',
+    'timetableSlots',
+    'attendanceRecords',
+    'holidays',
+    'exceptions',
+  ] as const;
+
+  let deletedCount = 0;
+  activeCloudWritesCount += 1;
+  try {
+    const snapshots = await Promise.all(
+      collectionNames.map((name) => getDocs(collection(db, 'users', userId, name))),
+    );
+    const refs = snapshots.flatMap((snap) => snap.docs.map((d) => d.ref));
+    for (let i = 0; i < refs.length; i += BATCH_LIMIT) {
+      const chunk = refs.slice(i, i + BATCH_LIMIT);
+      const batch = writeBatch(db);
+      for (const ref of chunk) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+      deletedCount += chunk.length;
+    }
+    lastLocalCloudWriteAtMs = Date.now();
+    return deletedCount;
+  } catch (err) {
+    const classified = classifyFirestoreSyncError(err);
+    if (classified.kind === 'auth') {
+      throw new SyncAuthRequiredError(classified.message);
+    }
+    throw new Error(classified.message);
+  } finally {
+    activeCloudWritesCount = Math.max(0, activeCloudWritesCount - 1);
+  }
+}
+
+/**
+ * Listens for recent remote Cloud Firestore updates on the authenticated user's path
+ * using updatedAt delta filters (avoiding redundant full-collection startup reads)
+ * and surfaces auth/permission listener errors cleanly.
  */
 export function subscribeToUserCloudUpdates(
   userId: string,
   onRemoteSignal: () => void,
+  onListenerError?: (classified: {
+    kind: 'transient' | 'auth' | 'permanent';
+    message: string;
+  }) => void,
 ): Unsubscribe {
   const db = getFirebaseFirestore();
   if (!db) return () => {};
 
   let timer: ReturnType<typeof setTimeout> | null = null;
   const settledCollections = new Set<string>();
+  const listenSinceISO = new Date(Date.now() - DELTA_SYNC_LOOKBACK_MS).toISOString();
 
   const makeHandler =
     (collectionKey: string) =>
@@ -1995,15 +2051,32 @@ export function subscribeToUserCloudUpdates(
       }, 800);
     };
 
-  const unsubs: Unsubscribe[] = [
-    onSnapshot(collection(db, 'users', userId, 'meta'), makeHandler('meta'), () => {}),
-    onSnapshot(collection(db, 'users', userId, 'semesters'), makeHandler('semesters'), () => {}),
-    onSnapshot(collection(db, 'users', userId, 'subjects'), makeHandler('subjects'), () => {}),
-    onSnapshot(collection(db, 'users', userId, 'timetableSlots'), makeHandler('timetableSlots'), () => {}),
-    onSnapshot(collection(db, 'users', userId, 'attendanceRecords'), makeHandler('attendanceRecords'), () => {}),
-    onSnapshot(collection(db, 'users', userId, 'holidays'), makeHandler('holidays'), () => {}),
-    onSnapshot(collection(db, 'users', userId, 'exceptions'), makeHandler('exceptions'), () => {}),
-  ];
+  const makeErrorHandler = (collectionKey: string) => (err: unknown) => {
+    const classified = classifyFirestoreSyncError(err);
+    if (classified.kind === 'transient') {
+      console.warn(`[FirestoreListener] Transient error on ${collectionKey}:`, classified.message);
+      return;
+    }
+    onListenerError?.(classified);
+  };
+
+  const watchedCollections = [
+    'meta',
+    'semesters',
+    'subjects',
+    'timetableSlots',
+    'attendanceRecords',
+    'holidays',
+    'exceptions',
+  ] as const;
+
+  const unsubs: Unsubscribe[] = watchedCollections.map((colName) =>
+    onSnapshot(
+      query(collection(db, 'users', userId, colName), where('updatedAt', '>', listenSinceISO)),
+      makeHandler(colName),
+      makeErrorHandler(colName),
+    ),
+  );
 
   return () => {
     if (timer) clearTimeout(timer);

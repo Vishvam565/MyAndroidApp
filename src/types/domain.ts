@@ -1,6 +1,6 @@
 import type { ThemePreference } from "../utils/themePreference";
 
-export type ISODateString = string; // DD-MM-YYYY
+export type ISODateString = string; // YYYY-MM-DD
 export type Time24HourString = string; // HH:mm
 export type ISOTimestamp = string; // ISO-8601 UTC timestamp
 

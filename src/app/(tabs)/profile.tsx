@@ -26,7 +26,12 @@ import {
 } from "@/components/attend/UiPrimitives";
 import { DEFAULT_ATTENDANCE_TARGET } from "@/constants/app";
 import { useAppPalette } from "@/constants/palette";
-import { useAttendance } from "@/context/AttendanceContext";
+import {
+  useAttendanceActions,
+  useAttendanceData,
+  useAttendanceNotifications,
+  useAttendanceSync,
+} from "@/context/AttendanceContext";
 import { buildBackupPayload, parseBackupJson } from "@/services/storage";
 import { getTodayISODate } from "@/utils/date";
 import {
@@ -42,14 +47,15 @@ export default function ProfileScreen() {
   const { section } = useLocalSearchParams<{ section?: string }>();
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const [conflictsY, setConflictsY] = useState<number | null>(null);
+  const { state, activeSemester, todayISO } = useAttendanceData();
   const {
-    state,
-    activeSemester,
     syncStatus,
     conflicts,
     conflictBackups,
     isFirebaseAvailable,
-    notificationPreferences,
+  } = useAttendanceSync();
+  const { notificationPreferences } = useAttendanceNotifications();
+  const {
     saveProfile,
     updateSettings,
     updateNotificationPreferences,
@@ -57,10 +63,11 @@ export default function ProfileScreen() {
     restoreState,
     resetAllData,
     signOutCloud,
+    deleteCloudAccount,
     syncNow,
     retryFailedSync,
     resolveRecordConflict,
-  } = useAttendance();
+  } = useAttendanceActions();
 
   useEffect(() => {
     if (section === "conflicts" && conflictsY !== null) {
@@ -75,6 +82,10 @@ export default function ProfileScreen() {
   const [editModal, setEditModal] = useState(false);
   const [restoreModal, setRestoreModal] = useState(false);
   const [backupText, setBackupText] = useState("");
+  const [deleteAccountModal, setDeleteAccountModal] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   const [studentName, setStudentName] = useState(profile?.studentName ?? "");
   const [collegeName, setCollegeName] = useState(profile?.collegeName ?? "");
@@ -238,6 +249,33 @@ export default function ProfileScreen() {
     );
   };
 
+  const handleDeleteCloudAccount = async () => {
+    if (deletingAccount) return;
+    setDeleteAccountError(null);
+    if (!deletePassword) {
+      setDeleteAccountError("Please enter your password to confirm deletion.");
+      return;
+    }
+    setDeletingAccount(true);
+    try {
+      await deleteCloudAccount(deletePassword);
+      setDeletePassword("");
+      setDeleteAccountModal(false);
+      Alert.alert(
+        "Account Deleted",
+        "Your cloud account and synced AttendanceOS data have been permanently deleted.",
+      );
+    } catch (err) {
+      setDeleteAccountError(
+        err instanceof Error
+          ? err.message
+          : "Could not delete your cloud account. Please try again.",
+      );
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
+
   const syncTone =
     syncStatus.status === "synced"
       ? "success"
@@ -380,6 +418,17 @@ export default function ProfileScreen() {
               icon="log-out-outline"
               variant="outline"
               onPress={confirmSignOut}
+            />
+            <ActionButton
+              title="Delete Cloud Account"
+              icon="person-remove-outline"
+              variant="danger"
+              disabled={!syncStatus.isOnline}
+              onPress={() => {
+                setDeletePassword("");
+                setDeleteAccountError(null);
+                setDeleteAccountModal(true);
+              }}
             />
           </>
         ) : (
@@ -727,8 +776,8 @@ export default function ProfileScreen() {
                 />
                 <Chip
                   label="Today"
-                  selected={semesterStartDate.trim() === getTodayISODate()}
-                  onPress={() => setSemesterStartDate(getTodayISODate())}
+                  selected={semesterStartDate.trim() === todayISO}
+                  onPress={() => setSemesterStartDate(todayISO)}
                 />
               </View>
               <View style={styles.switchRow}>
@@ -818,6 +867,76 @@ export default function ProfileScreen() {
                 onPress={handleRestore}
               />
             </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Delete Cloud Account Modal */}
+      <Modal
+        visible={deleteAccountModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          if (!deletingAccount) setDeleteAccountModal(false);
+        }}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={styles.modalBackdrop}
+        >
+          <View
+            style={[
+              styles.modalSheet,
+              { backgroundColor: p.card, borderColor: p.border },
+            ]}
+          >
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: p.danger }]}>
+                Delete Cloud Account
+              </Text>
+              <Pressable
+                onPress={() => {
+                  if (!deletingAccount) setDeleteAccountModal(false);
+                }}
+              >
+                <Ionicons name="close" size={22} color={p.textMuted} />
+              </Pressable>
+            </View>
+            <Text style={[styles.prefSub, { color: p.textSecondary }]}>
+              This permanently removes your cloud authentication login and all synced
+              semesters, subjects, timetables, holidays, and attendance records from{" "}
+              {syncStatus.userEmail ?? "your account"} and clears this device cache.
+            </Text>
+            <TextInput
+              value={deletePassword}
+              onChangeText={setDeletePassword}
+              placeholder="Enter current password to confirm"
+              placeholderTextColor={p.textMuted}
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+              editable={!deletingAccount}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: p.cardMuted,
+                  borderColor: p.border,
+                  color: p.text,
+                },
+              ]}
+            />
+            {deleteAccountError ? (
+              <Text style={{ color: p.danger, fontSize: 12, fontWeight: "600" }}>
+                {deleteAccountError}
+              </Text>
+            ) : null}
+            <ActionButton
+              title={deletingAccount ? "Deleting Account..." : "Permanently Delete Account"}
+              icon="trash-outline"
+              variant="danger"
+              disabled={deletingAccount || !syncStatus.isOnline}
+              onPress={() => void handleDeleteCloudAccount()}
+            />
           </View>
         </KeyboardAvoidingView>
       </Modal>

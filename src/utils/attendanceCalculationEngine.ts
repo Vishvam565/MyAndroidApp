@@ -336,6 +336,22 @@ export function calculateOverallAttendanceReport(params: {
   };
 }
 
+export function computeSemesterLookbackDays(
+  anchorDateISO: ISODateString,
+  semesterStartDate?: ISODateString,
+  fallbackDays = 30,
+  maxDays = 365,
+): number {
+  if (!semesterStartDate) return fallbackDays;
+  const startMs = Date.parse(`${semesterStartDate}T00:00:00Z`);
+  const anchorMs = Date.parse(`${anchorDateISO}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(anchorMs) || anchorMs < startMs) {
+    return 0;
+  }
+  const inclusiveDays = Math.ceil((anchorMs - startMs) / 86400000) + 1;
+  return Math.min(maxDays, Math.max(0, inclusiveDays));
+}
+
 export function buildEngineSessionsFromSchedule(params: {
   attendanceRecords: readonly AttendanceRecord[];
   slots: readonly TimetableSlot[];

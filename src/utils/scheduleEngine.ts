@@ -2,6 +2,7 @@ import { WEEKDAY_LABELS } from "../constants/app";
 import type {
   AcademicHoliday,
   AttendanceRecord,
+  AttendanceStatus,
   DayOfWeek,
   ISODateString,
   SlotType,
@@ -410,4 +411,36 @@ export function buildDailySchedule(params: {
     freePeriods,
     noClassReason,
   };
+}
+
+/**
+ * Builds a slotId -> AttendanceStatus lookup map for a single date, skipping
+ * soft-deleted records and resolving any duplicate records deterministically.
+ */
+export function buildDailyRecordStatusMap(
+  records: readonly AttendanceRecord[],
+  dateISO: ISODateString,
+): Map<string, AttendanceStatus> {
+  const bestBySlot = new Map<string, AttendanceRecord>();
+  for (const rec of records) {
+    if (rec.deletedAt || rec.date !== dateISO) continue;
+    const prev = bestBySlot.get(rec.slotId);
+    if (!prev) {
+      bestBySlot.set(rec.slotId, rec);
+      continue;
+    }
+    const prevRev = prev.revision ?? 1;
+    const recRev = rec.revision ?? 1;
+    if (
+      recRev > prevRev ||
+      (recRev === prevRev && (rec.updatedAt ?? rec.markedAt) >= (prev.updatedAt ?? prev.markedAt))
+    ) {
+      bestBySlot.set(rec.slotId, rec);
+    }
+  }
+  const statusMap = new Map<string, AttendanceStatus>();
+  for (const [slotId, rec] of bestBySlot.entries()) {
+    statusMap.set(slotId, rec.status);
+  }
+  return statusMap;
 }

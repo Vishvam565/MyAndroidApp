@@ -26,12 +26,15 @@ import {
 } from "@/components/attend/UiPrimitives";
 import { DEFAULT_ATTENDANCE_TARGET } from "@/constants/app";
 import { useAppPalette } from "@/constants/palette";
-import { useAttendance } from "@/context/AttendanceContext";
+import {
+  useAttendanceActions,
+  useAttendanceData,
+} from "@/context/AttendanceContext";
 import {
   buildEngineSessionsFromSchedule,
   calculateSubjectAttendance,
+  computeSemesterLookbackDays,
 } from "@/utils/attendanceCalculationEngine";
-import { getTodayISODate } from "@/utils/date";
 
 export default function SubjectDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -39,13 +42,12 @@ export default function SubjectDetailScreen() {
   const isWideLayout = width >= 600;
   const p = useAppPalette();
   const router = useRouter();
+  const { state, activeSemester, todayISO } = useAttendanceData();
   const {
-    state,
-    activeSemester,
     updateSubjectTarget,
     updateSubjectDetails,
     deleteSubject,
-  } = useAttendance();
+  } = useAttendanceActions();
 
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editCode, setEditCode] = useState("");
@@ -54,7 +56,6 @@ export default function SubjectDetailScreen() {
   const [editError, setEditError] = useState<string | null>(null);
 
   const subject = state.subjects.find((s) => !s.deletedAt && s.id === id);
-  const todayISO = getTodayISODate();
   const defaultTarget =
     state.profile?.defaultTargetPercentage ?? DEFAULT_ATTENDANCE_TARGET;
 
@@ -68,7 +69,7 @@ export default function SubjectDetailScreen() {
       holidays: state.holidays,
       exceptions: state.exceptions,
       anchorDateISO: todayISO,
-      lookbackDays: 7,
+      lookbackDays: computeSemesterLookbackDays(todayISO, activeSemester?.startDate),
       semesterStartDate: activeSemester?.startDate,
       filters: {
         division: state.profile?.division,

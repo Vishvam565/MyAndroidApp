@@ -11,7 +11,7 @@ import {
 
 import { ActionButton, Chip } from "@/components/attend/UiPrimitives";
 import { useAppPalette } from "@/constants/palette";
-import { useAttendance } from "@/context/AttendanceContext";
+import { useAttendanceActions, useAttendanceData } from "@/context/AttendanceContext";
 import { validateAuthCredentials } from "@/services/authService";
 
 export interface CloudAuthSuccessPayload {
@@ -27,12 +27,12 @@ export function CloudAuthForm({
   initialMode?: "signin" | "signup";
 }) {
   const p = useAppPalette();
+  const { isFirebaseAvailable } = useAttendanceData();
   const {
     signInCloud,
     signUpCloud,
     sendCloudPasswordReset,
-    isFirebaseAvailable,
-  } = useAttendance();
+  } = useAttendanceActions();
 
   const [mode, setMode] = useState<"signin" | "signup">(initialMode);
   const [email, setEmail] = useState("");

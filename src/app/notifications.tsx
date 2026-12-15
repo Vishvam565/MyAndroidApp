@@ -18,7 +18,10 @@ import {
   EmptyState,
 } from "@/components/attend/UiPrimitives";
 import { useAppPalette } from "@/constants/palette";
-import { useAttendance } from "@/context/AttendanceContext";
+import {
+  useAttendanceActions,
+  useAttendanceNotifications,
+} from "@/context/AttendanceContext";
 import {
   filterNotificationsByCategory,
   getNotificationCategoryIcon,
@@ -54,14 +57,13 @@ function formatNotificationTime(iso: string): string {
 export default function NotificationsScreen() {
   const p = useAppPalette();
   const router = useRouter();
+  const { notifications, unreadNotificationCount } = useAttendanceNotifications();
   const {
-    notifications,
-    unreadNotificationCount,
     markNotificationAsRead,
     markAllNotificationsAsRead,
     deleteNotification,
     clearNotifications,
-  } = useAttendance();
+  } = useAttendanceActions();
 
   const [selectedCategory, setSelectedCategory] =
     useState<NotificationFilterCategory>("all");

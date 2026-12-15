@@ -161,7 +161,12 @@ export function useAttendancePdfExport(params: {
         latestGeneratedPdfRef.current = printOnlyResult;
         setGeneratedPdf(printOnlyResult);
         setIsPreviewOpen(true);
-        setMessage('Native print preview opened. Tap Share PDF to retry file export.');
+        const detail = fileError instanceof Error ? fileError.message : '';
+        setMessage(
+          detail
+            ? `System print preview opened (${detail}). Tap Share PDF to retry file export.`
+            : 'Native print preview opened. Tap Share PDF to retry file export.',
+        );
         return printOnlyResult;
       }
 
@@ -209,7 +214,7 @@ export function useAttendancePdfExport(params: {
 
       if (Platform.OS === 'android' && isPreviewOpen) {
         setIsPreviewOpen(false);
-        await new Promise((resolve) => setTimeout(resolve, 220));
+        await new Promise((resolve) => setTimeout(resolve, 400));
       }
 
       const result = await sharePdfDocument({

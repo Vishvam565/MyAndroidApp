@@ -17,6 +17,8 @@ import {
 import { DEFAULT_ATTENDANCE_TARGET, SUBJECT_COLORS } from "@/constants/app";
 import { ThemeModeContext } from "@/constants/palette";
 import {
+  deleteCurrentAuthUser,
+  reauthenticateCurrentUser,
   sendPasswordReset,
   signInWithEmail,
   signOutCurrentUser,
@@ -25,6 +27,7 @@ import {
   type AuthUserSummary,
 } from "@/services/authService";
 import {
+  deleteAllUserCloudData,
   flushOutboxToFirestore,
   subscribeToUserCloudUpdates,
   SyncAuthRequiredError,
@@ -111,6 +114,7 @@ import type {
 import {
   buildEngineSessionsFromSchedule,
   calculateOverallAttendanceReport,
+  computeSemesterLookbackDays,
   type OverallAttendanceReport,
 } from "@/utils/attendanceCalculationEngine";
 import {
@@ -142,23 +146,34 @@ interface AddSlotInput {
   batch?: string;
 }
 
-interface AttendanceContextValue {
+export interface AttendanceDataContextValue {
   isHydrated: boolean;
   isStartupProfileResolved: boolean;
   storageError: string | null;
   resolvedTheme: "light" | "dark";
-  setThemePreference: (preference: ThemePreference) => void;
+  todayISO: ISODateString;
   state: AppPersistedState;
   activeSemester: Semester | null;
   overallReport: OverallAttendanceReport;
   warnings: AttendanceWarningItem[];
+  isFirebaseAvailable: boolean;
+}
+
+export interface AttendanceSyncContextValue {
   syncStatus: SyncStatusSnapshot;
   conflicts: RecordConflictItem[];
   conflictBackups: ConflictResolutionBackup[];
   isFirebaseAvailable: boolean;
+}
+
+export interface AttendanceNotificationsContextValue {
   notifications: AppNotification[];
   unreadNotificationCount: number;
   notificationPreferences: NotificationPreferences;
+}
+
+export interface AttendanceActionsContextValue {
+  setThemePreference: (preference: ThemePreference) => void;
   markNotificationAsRead: (id: string) => void;
   markAllNotificationsAsRead: () => void;
   deleteNotification: (id: string) => void;
@@ -223,6 +238,7 @@ interface AttendanceContextValue {
   ) => Promise<{ hasCompletedProfile: boolean; syncError: string | null }>;
   sendCloudPasswordReset: (email: string) => Promise<void>;
   signOutCloud: () => Promise<void>;
+  deleteCloudAccount: (password: string) => Promise<void>;
   syncNow: (options?: {
     forceFullPull?: boolean;
     includeExhausted?: boolean;
@@ -235,6 +251,15 @@ interface AttendanceContextValue {
   ) => Promise<{ ok: boolean; error?: string }>;
 }
 
+type AttendanceContextValue = AttendanceDataContextValue &
+  AttendanceSyncContextValue &
+  AttendanceNotificationsContextValue &
+  AttendanceActionsContextValue;
+
+const AttendanceDataContext = createContext<AttendanceDataContextValue | null>(null);
+const AttendanceSyncContext = createContext<AttendanceSyncContextValue | null>(null);
+const AttendanceNotificationsContext = createContext<AttendanceNotificationsContextValue | null>(null);
+const AttendanceActionsContext = createContext<AttendanceActionsContextValue | null>(null);
 const AttendanceContext = createContext<AttendanceContextValue | null>(null);
 
 function makeId(prefix: string): string {
@@ -246,7 +271,8 @@ function ensureSemester(
   profile: StudentProfile | null,
 ): Semester {
   const existing =
-    state.semesters.find((s) => s.isActive) ?? state.semesters[0];
+    state.semesters.find((s) => !s.deletedAt && s.isActive) ??
+    state.semesters.find((s) => !s.deletedAt);
   if (existing) return existing;
 
   const now = new Date().toISOString();
@@ -321,6 +347,8 @@ export function AttendanceProvider({
   const notificationPrefsRef = useRef<NotificationPreferences>(
     DEFAULT_NOTIFICATION_PREFERENCES,
   );
+  const stateRef = useRef<AppPersistedState>(state);
+  const conflictsRef = useRef<RecordConflictItem[]>(conflicts);
 
   const ownerUid = authUser?.uid ?? LOCAL_OWNER_UID;
 
@@ -417,7 +445,9 @@ export function AttendanceProvider({
   useEffect(() => {
     ownerUidRef.current = ownerUid;
     isOnlineRef.current = isOnline;
-  }, [ownerUid, isOnline]);
+    stateRef.current = state;
+    conflictsRef.current = conflicts;
+  }, [ownerUid, isOnline, state, conflicts]);
 
   const refreshSyncCounters = useCallback(
     async (
@@ -681,6 +711,24 @@ export function AttendanceProvider({
     let active = true;
     let cloudUnsub: (() => void) | null = null;
 
+    const attachCloudListener = (uid: string) =>
+      subscribeToUserCloudUpdates(
+        uid,
+        () => {
+          if (ownerUidRef.current === uid && isOnlineRef.current) {
+            void syncForUser(uid);
+          }
+        },
+        (classified) => {
+          if (ownerUidRef.current !== uid) return;
+          if (classified.kind === "auth") {
+            setAuthRequired(true);
+          }
+          lastSyncErrorRef.current = classified.message;
+          setLastSyncError(classified.message);
+        },
+      );
+
     const authUnsub = subscribeToAuthState((user) => {
       void (async () => {
         const nextUid = user?.uid ?? LOCAL_OWNER_UID;
@@ -697,11 +745,7 @@ export function AttendanceProvider({
           setAuthUser(user);
           setAuthRequired(false);
           if (user && isFirebaseConfigured() && !cloudUnsub) {
-            cloudUnsub = subscribeToUserCloudUpdates(user.uid, () => {
-              if (ownerUidRef.current === user.uid && isOnlineRef.current) {
-                void syncForUser(user.uid);
-              }
-            });
+            cloudUnsub = attachCloudListener(user.uid);
           }
           if (handledInteractively && user) {
             inFlightInteractiveAuthUidRef.current = user.uid;
@@ -735,11 +779,7 @@ export function AttendanceProvider({
         setAuthRequired(false);
 
         if (user && isFirebaseConfigured()) {
-          cloudUnsub = subscribeToUserCloudUpdates(user.uid, () => {
-            if (ownerUidRef.current === user.uid && isOnlineRef.current) {
-              void syncForUser(user.uid);
-            }
-          });
+          cloudUnsub = attachCloudListener(user.uid);
         }
 
         if (handledInteractively) {
@@ -960,8 +1000,10 @@ export function AttendanceProvider({
             ? trimmedStart
             : undefined;
 
-        const targetSemId =
-          (baseSemesters.find((s) => s.isActive) ?? baseSemesters[0])?.id;
+        const targetSemId = (
+          baseSemesters.find((s) => !s.deletedAt && s.isActive) ??
+          baseSemesters.find((s) => !s.deletedAt)
+        )?.id;
 
         const semesters = validStartDate
           ? baseSemesters.map((s) =>
@@ -1345,7 +1387,7 @@ export function AttendanceProvider({
       choice: "local" | "remote",
     ): Promise<{ ok: boolean; error?: string }> => {
       const activeUid = ownerUidRef.current;
-      const target = conflicts.find((c) => c.recordKey === recordKey);
+      const target = conflictsRef.current.find((c) => c.recordKey === recordKey);
       if (!target) {
         return { ok: false, error: "Conflict record is no longer pending." };
       }
@@ -1439,13 +1481,13 @@ export function AttendanceProvider({
         }
       }
     },
-    [conflicts, refreshSyncCounters],
+    [refreshSyncCounters],
   );
 
   const previewHoliday = useCallback(
     (dateISO: ISODateString): HolidayImpactPreview =>
-      previewHolidayImpact(state, dateISO),
-    [state],
+      previewHolidayImpact(stateRef.current, dateISO),
+    [],
   );
 
   const markHoliday = useCallback(
@@ -1845,8 +1887,48 @@ export function AttendanceProvider({
     await signOutCurrentUser();
   }, []);
 
+  const deleteCloudAccount = useCallback(async (password: string) => {
+    const activeUid = ownerUidRef.current;
+    if (activeUid === LOCAL_OWNER_UID || !isFirebaseConfigured()) {
+      throw new Error("No cloud account is currently signed in.");
+    }
+    if (!isOnlineRef.current) {
+      throw new Error("Deleting your cloud account requires an active internet connection.");
+    }
+    if (debounceSyncTimerRef.current) {
+      clearTimeout(debounceSyncTimerRef.current);
+      debounceSyncTimerRef.current = null;
+    }
+
+    await reauthenticateCurrentUser(password);
+    await deleteAllUserCloudData(activeUid);
+    await deleteCurrentAuthUser();
+
+    skipNextSaveRef.current = true;
+    prevPersistedStateRef.current = DEFAULT_APP_STATE;
+    await clearOwnerLocalData(activeUid, { preserveLegacyArchive: false });
+    attWatermarksRef.current = {};
+    holidaySnapshotsRef.current = {};
+    notificationsRef.current = [];
+    notificationPrefsRef.current = DEFAULT_NOTIFICATION_PREFERENCES;
+    setNotifications([]);
+    setNotificationPreferences(DEFAULT_NOTIFICATION_PREFERENCES);
+    setPendingCount(0);
+    setFailedPermanentCount(0);
+    setConflicts([]);
+    setConflictBackups([]);
+    setLastSyncedAt(null);
+    lastSyncErrorRef.current = null;
+    setLastSyncError(null);
+    setAuthRequired(false);
+    setState(DEFAULT_APP_STATE);
+  }, []);
+
   const activeSemester = useMemo(
-    () => state.semesters.find((s) => s.isActive) ?? state.semesters[0] ?? null,
+    () =>
+      state.semesters.find((s) => !s.deletedAt && s.isActive) ??
+      state.semesters.find((s) => !s.deletedAt) ??
+      null,
     [state.semesters],
   );
 
@@ -1864,7 +1946,7 @@ export function AttendanceProvider({
       holidays: state.holidays,
       exceptions: state.exceptions,
       anchorDateISO: todayISO,
-      lookbackDays: 7,
+      lookbackDays: computeSemesterLookbackDays(todayISO, activeSemester?.startDate),
       semesterStartDate: activeSemester?.startDate,
       filters: {
         division: state.profile?.division,
@@ -1991,72 +2073,57 @@ export function AttendanceProvider({
     conflictsResolved,
   ]);
 
-  const value = useMemo<AttendanceContextValue>(
+  const firebaseAvailable = isFirebaseConfigured();
+
+  const dataValue = useMemo<AttendanceDataContextValue>(
     () => ({
       isHydrated,
       isStartupProfileResolved,
       storageError,
       resolvedTheme,
-      setThemePreference,
+      todayISO,
       state,
       activeSemester,
       overallReport,
       warnings,
-      syncStatus,
-      conflicts,
-      conflictBackups,
-      isFirebaseAvailable: isFirebaseConfigured(),
-      notifications,
-      unreadNotificationCount,
-      notificationPreferences,
-      markNotificationAsRead,
-      markAllNotificationsAsRead,
-      deleteNotification,
-      clearNotifications,
-      updateNotificationPreferences,
-      emitNotification,
-      saveProfile,
-      updateSettings,
-      addManualSlot,
-      deleteSlot,
-      updateSubjectTarget,
-      updateSubjectDetails,
-      deleteSubject,
-      commitParsedTimetable,
-      markAttendance,
-      previewHoliday,
-      markHoliday,
-      editHoliday,
-      removeHoliday,
-      toggleHoliday,
-      addExtraClass,
-      restoreState,
-      resetAllData,
-      signInCloud,
-      signUpCloud,
-      sendCloudPasswordReset,
-      signOutCloud,
-      syncNow,
-      retryFailedSync,
-      retryHydration,
-      resolveRecordConflict,
+      isFirebaseAvailable: firebaseAvailable,
     }),
     [
       isHydrated,
       isStartupProfileResolved,
       storageError,
       resolvedTheme,
-      setThemePreference,
+      todayISO,
       state,
       activeSemester,
       overallReport,
       warnings,
+      firebaseAvailable,
+    ],
+  );
+
+  const syncValue = useMemo<AttendanceSyncContextValue>(
+    () => ({
       syncStatus,
       conflicts,
       conflictBackups,
+      isFirebaseAvailable: firebaseAvailable,
+    }),
+    [syncStatus, conflicts, conflictBackups, firebaseAvailable],
+  );
+
+  const notificationsValue = useMemo<AttendanceNotificationsContextValue>(
+    () => ({
       notifications,
       unreadNotificationCount,
       notificationPreferences,
+    }),
+    [notifications, unreadNotificationCount, notificationPreferences],
+  );
+
+  const actionsValue = useMemo<AttendanceActionsContextValue>(
+    () => ({
+      setThemePreference,
       markNotificationAsRead,
       markAllNotificationsAsRead,
       deleteNotification,
@@ -2084,6 +2151,42 @@ export function AttendanceProvider({
       signUpCloud,
       sendCloudPasswordReset,
       signOutCloud,
+      deleteCloudAccount,
+      syncNow,
+      retryFailedSync,
+      retryHydration,
+      resolveRecordConflict,
+    }),
+    [
+      setThemePreference,
+      markNotificationAsRead,
+      markAllNotificationsAsRead,
+      deleteNotification,
+      clearNotifications,
+      updateNotificationPreferences,
+      emitNotification,
+      saveProfile,
+      updateSettings,
+      addManualSlot,
+      deleteSlot,
+      updateSubjectTarget,
+      updateSubjectDetails,
+      deleteSubject,
+      commitParsedTimetable,
+      markAttendance,
+      previewHoliday,
+      markHoliday,
+      editHoliday,
+      removeHoliday,
+      toggleHoliday,
+      addExtraClass,
+      restoreState,
+      resetAllData,
+      signInCloud,
+      signUpCloud,
+      sendCloudPasswordReset,
+      signOutCloud,
+      deleteCloudAccount,
       syncNow,
       retryFailedSync,
       retryHydration,
@@ -2091,13 +2194,63 @@ export function AttendanceProvider({
     ],
   );
 
+  const value = useMemo<AttendanceContextValue>(
+    () => ({
+      ...dataValue,
+      ...syncValue,
+      ...notificationsValue,
+      ...actionsValue,
+    }),
+    [dataValue, syncValue, notificationsValue, actionsValue],
+  );
+
   return (
     <ThemeModeContext.Provider value={resolvedTheme}>
-      <AttendanceContext.Provider value={value}>
-        {children}
-      </AttendanceContext.Provider>
+      <AttendanceActionsContext.Provider value={actionsValue}>
+        <AttendanceDataContext.Provider value={dataValue}>
+          <AttendanceSyncContext.Provider value={syncValue}>
+            <AttendanceNotificationsContext.Provider value={notificationsValue}>
+              <AttendanceContext.Provider value={value}>
+                {children}
+              </AttendanceContext.Provider>
+            </AttendanceNotificationsContext.Provider>
+          </AttendanceSyncContext.Provider>
+        </AttendanceDataContext.Provider>
+      </AttendanceActionsContext.Provider>
     </ThemeModeContext.Provider>
   );
+}
+
+export function useAttendanceData(): AttendanceDataContextValue {
+  const ctx = useContext(AttendanceDataContext);
+  if (!ctx) {
+    throw new Error("useAttendanceData must be used within AttendanceProvider");
+  }
+  return ctx;
+}
+
+export function useAttendanceSync(): AttendanceSyncContextValue {
+  const ctx = useContext(AttendanceSyncContext);
+  if (!ctx) {
+    throw new Error("useAttendanceSync must be used within AttendanceProvider");
+  }
+  return ctx;
+}
+
+export function useAttendanceNotifications(): AttendanceNotificationsContextValue {
+  const ctx = useContext(AttendanceNotificationsContext);
+  if (!ctx) {
+    throw new Error("useAttendanceNotifications must be used within AttendanceProvider");
+  }
+  return ctx;
+}
+
+export function useAttendanceActions(): AttendanceActionsContextValue {
+  const ctx = useContext(AttendanceActionsContext);
+  if (!ctx) {
+    throw new Error("useAttendanceActions must be used within AttendanceProvider");
+  }
+  return ctx;
 }
 
 export function useAttendance(): AttendanceContextValue {

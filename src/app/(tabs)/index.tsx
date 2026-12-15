@@ -14,15 +14,22 @@ import {
 } from "@/components/attend/UiPrimitives";
 import { DEFAULT_ATTENDANCE_TARGET } from "@/constants/app";
 import { useAppPalette } from "@/constants/palette";
-import { useAttendance } from "@/context/AttendanceContext";
+import {
+  useAttendanceActions,
+  useAttendanceData,
+  useAttendanceSync,
+} from "@/context/AttendanceContext";
 import type { AttendanceStatus } from "@/types/domain";
 import {
   formatDisplayDate,
   formatDurationMinutes,
-  getTodayISODate,
   parseISODateLocal,
 } from "@/utils/date";
-import { buildDailySchedule, type DailyClassItem } from "@/utils/scheduleEngine";
+import {
+  buildDailyRecordStatusMap,
+  buildDailySchedule,
+  type DailyClassItem,
+} from "@/utils/scheduleEngine";
 
 export default function DashboardScreen() {
   const p = useAppPalette();
@@ -32,13 +39,11 @@ export default function DashboardScreen() {
     activeSemester,
     overallReport,
     warnings,
-    syncStatus,
-    conflicts,
-    markAttendance,
-    syncNow,
-  } = useAttendance();
+    todayISO,
+  } = useAttendanceData();
+  const { syncStatus, conflicts } = useAttendanceSync();
+  const { markAttendance, syncNow } = useAttendanceActions();
 
-  const todayISO = getTodayISODate();
   const target =
     state.profile?.defaultTargetPercentage ?? DEFAULT_ATTENDANCE_TARGET;
 
@@ -70,15 +75,10 @@ export default function DashboardScreen() {
     state.profile?.batch,
   ]);
 
-  const recordStatusMap = useMemo(() => {
-    const map = new Map<string, AttendanceStatus>();
-    for (const rec of state.attendanceRecords) {
-      if (rec.date === todayISO) {
-        map.set(rec.slotId, rec.status);
-      }
-    }
-    return map;
-  }, [state.attendanceRecords, todayISO]);
+  const recordStatusMap = useMemo(
+    () => buildDailyRecordStatusMap(state.attendanceRecords, todayISO),
+    [state.attendanceRecords, todayISO],
+  );
 
   const handlePressSubjectId = useCallback(
     (subjectId: string) => {

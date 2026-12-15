@@ -7,12 +7,13 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 
-import { useAppPalette } from "@/constants/palette";
-import { useAttendance } from "@/context/AttendanceContext";
+import { useAppPalette, useThemeMode } from "@/constants/palette";
+import { useAttendanceActions } from "@/context/AttendanceContext";
 
 export function ThemeToggleButton() {
   const palette = useAppPalette();
-  const { resolvedTheme, setThemePreference } = useAttendance();
+  const resolvedTheme = useThemeMode();
+  const { setThemePreference } = useAttendanceActions();
   const progress = useSharedValue(resolvedTheme === "dark" ? 1 : 0);
 
   useEffect(() => {

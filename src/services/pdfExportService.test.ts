@@ -333,4 +333,16 @@ describe('pdfExportService Android & Web export flows', () => {
     expect(customRangeResolved.pdf.html).toContain('15 Sept 2026');
     expect(customRangeResolved.pdf.html).not.toContain('14 Sept 2026');
   });
+
+  it('falls back to native Android system print preview when no external PDF viewer handles ACTION_VIEW', async () => {
+    mockCanPreview.mockResolvedValueOnce(false);
+    const html = '<html><body><h1>ATTENDANCE REPORT</h1></body></html>';
+    const msg = await previewPdfDocument({
+      uri: 'file:///cache/AttendanceOS_Semester_4_Attendance_Report.pdf',
+      html,
+      filename: 'AttendanceOS_Semester_4_Attendance_Report.pdf',
+    });
+    expect(Print.printAsync).toHaveBeenCalledWith({ html });
+    expect(msg).toContain('system print preview');
+  });
 });

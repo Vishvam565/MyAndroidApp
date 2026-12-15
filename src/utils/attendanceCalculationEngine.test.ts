@@ -17,6 +17,7 @@ import {
   buildEngineSessionsFromSchedule,
   calculateOverallAttendanceReport,
   calculateSubjectAttendance,
+  computeSemesterLookbackDays,
 } from '@/utils/attendanceCalculationEngine';
 
 const STAMP = '2026-12-01T00:00:00.000Z';
@@ -296,5 +297,37 @@ describe('attendanceCalculationEngine core calculations & optimizations', () => 
     expect(html).toContain('AttendanceOS');
     expect(html).toContain('Vishvam');
     expect(html).toContain('CS501');
+  });
+
+  it('computes full-semester lookback consistently so unmarked sessions older than 7 days match reports', () => {
+    // Semester starts 2026-12-01 (Tuesday); anchor is 2026-12-15 (15 inclusive days).
+    const lookback = computeSemesterLookbackDays('2026-12-15', '2026-12-01');
+    expect(lookback).toBe(15);
+    expect(computeSemesterLookbackDays('2026-11-30', '2026-12-01')).toBe(0);
+    expect(computeSemesterLookbackDays('2026-12-15', undefined, 30)).toBe(30);
+
+    const subjectSessions = buildEngineSessionsFromSchedule({
+      attendanceRecords: [],
+      slots: SLOTS,
+      subjects: [SUB_DBMS, SUB_OS],
+      semesters: [SEM],
+      holidays: [],
+      exceptions: [],
+      anchorDateISO: '2026-12-15',
+      lookbackDays: lookback,
+      semesterStartDate: SEM.startDate,
+      filters: { division: 'P', batch: 'P1' },
+    });
+
+    const subjBreakdown = calculateSubjectAttendance(subjectSessions, SUB_DBMS.id, {
+      subjectCode: SUB_DBMS.code,
+      subjectName: SUB_DBMS.name,
+      accentColor: SUB_DBMS.color,
+    });
+
+    // Both Dec 07 and Dec 14 Mondays (1 theory + 1 P1 lab each) fall within 15-day full-semester lookback -> 4 Not Marked slots (vs 2 if truncated to 7 days).
+    expect(subjBreakdown.overall.pendingCount).toBe(4);
+    expect(subjBreakdown.theory.pendingCount).toBe(2);
+    expect(subjBreakdown.practical.pendingCount).toBe(2);
   });
 });

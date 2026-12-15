@@ -5,12 +5,12 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { ThemeToggleButton } from "@/components/ThemeToggleButton";
 import { useAppPalette } from "@/constants/palette";
-import { useAttendance } from "@/context/AttendanceContext";
+import { useAttendanceNotifications } from "@/context/AttendanceContext";
 
 export function HeaderActions() {
   const palette = useAppPalette();
   const router = useRouter();
-  const { unreadNotificationCount } = useAttendance();
+  const { unreadNotificationCount } = useAttendanceNotifications();
 
   const badgeText =
     unreadNotificationCount > 99 ? "99+" : String(unreadNotificationCount);

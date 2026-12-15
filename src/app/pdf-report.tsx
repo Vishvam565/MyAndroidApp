@@ -22,8 +22,8 @@ import {
 } from '@/components/attend/UiPrimitives';
 import { DEFAULT_ATTENDANCE_TARGET } from '@/constants/app';
 import { useAppPalette } from '@/constants/palette';
-import { useAttendance } from '@/context/AttendanceContext';
-import { getTodayISODate, shiftISODate } from '@/utils/date';
+import { useAttendanceData } from '@/context/AttendanceContext';
+import { shiftISODate } from '@/utils/date';
 
 const ISO_DATE_INPUT_RE =
   /^\d{4}-(?:(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12]\d|3[01])|(?:04|06|09|11)-(?:0[1-9]|[12]\d|30)|02-(?:0[1-9]|1\d|2[0-9]))$/;
@@ -33,12 +33,15 @@ export default function PdfReportScreen() {
   const {
     state,
     activeSemester,
+    todayISO,
     isHydrated,
     storageError,
-  } = useAttendance();
+  } = useAttendanceData();
 
-  const todayISO = getTodayISODate();
-  const defaultFromDate = activeSemester?.startDate ?? shiftISODate(todayISO, -30);
+  const defaultFromDate =
+    activeSemester?.startDate && activeSemester.startDate <= todayISO
+      ? activeSemester.startDate
+      : shiftISODate(todayISO, -30);
   const semesterScopeKey = `${activeSemester?.id ?? 'ALL'}:${defaultFromDate}`;
   const [customRange, setCustomRange] = useState<{
     scopeKey: string;
@@ -87,13 +90,18 @@ export default function PdfReportScreen() {
 
   const monthStartISO = `${todayISO.slice(0, 7)}-01`;
   const monthPresetFrom =
-    activeSemester?.startDate && monthStartISO < activeSemester.startDate
+    activeSemester?.startDate &&
+    activeSemester.startDate <= todayISO &&
+    monthStartISO < activeSemester.startDate
       ? activeSemester.startDate
       : monthStartISO;
+  const rawLast7From = shiftISODate(todayISO, -6);
   const last7From =
-    activeSemester?.startDate && shiftISODate(todayISO, -6) < activeSemester.startDate
+    activeSemester?.startDate &&
+    activeSemester.startDate <= todayISO &&
+    rawLast7From < activeSemester.startDate
       ? activeSemester.startDate
-      : shiftISODate(todayISO, -6);
+      : rawLast7From;
 
   const updateRange = useCallback(
     (nextFrom: string, nextTo: string) => {

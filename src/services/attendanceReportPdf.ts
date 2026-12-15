@@ -10,6 +10,7 @@ import type {
 import {
   buildEngineSessionsFromSchedule,
   calculateOverallAttendanceReport,
+  computeSemesterLookbackDays,
   type AttendanceEngineSession,
   type SessionCategoryFilter,
 } from '@/utils/attendanceCalculationEngine';
@@ -104,24 +105,38 @@ export function academicYearForSemester(
   return 'Unspecified';
 }
 
-function diffDaysInclusive(startISO: string, endISO: string): number {
-  const startMs = Date.parse(`${startISO}T00:00:00Z`);
-  const endMs = Date.parse(`${endISO}T00:00:00Z`);
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
-    return 0;
-  }
-  return Math.ceil((endMs - startMs) / 86400000) + 1;
-}
-
 export function buildAttendanceReport(
   state: AppPersistedState,
   filters: AttendanceReportFilters,
   options: { todayISO: string; generatedAt?: Date },
 ): AttendanceReportData {
-  const activeSemesters = state.semesters.filter((semester) => !semester.deletedAt);
+  const rawActiveSemesters = state.semesters.filter((semester) => !semester.deletedAt);
+  const nonDeletedSubjects = state.subjects.filter((subject) => !subject.deletedAt);
+  const nonDeletedRecords = state.attendanceRecords.filter((record) => !record.deletedAt);
+
+  // If no active semester document exists yet (or legacy data omitted one), synthesize
+  // fallback scopes for every referenced semesterId rather than dropping user subjects/records.
+  const fallbackSemesterIds = Array.from(
+    new Set([
+      ...nonDeletedSubjects.map((s) => s.semesterId || 'current-semester'),
+      ...nonDeletedRecords.map((r) => r.semesterId || 'current-semester'),
+    ]),
+  );
+  const activeSemesters: Semester[] =
+    rawActiveSemesters.length > 0
+      ? rawActiveSemesters
+      : fallbackSemesterIds.map((semId, idx) => ({
+          id: semId,
+          name: state.profile?.semester || (idx === 0 ? 'Current Semester' : semId),
+          startDate: '1970-01-01',
+          endDate: '2999-12-31',
+          isActive: idx === 0,
+          createdAt: options.todayISO,
+          updatedAt: options.todayISO,
+        }));
   const activeSemesterId = activeSemesters.find((s) => s.isActive)?.id;
 
-  const semesters = activeSemesters.filter((semester) => {
+  let semesters = activeSemesters.filter((semester) => {
     if (filters.semesterId !== 'ALL' && semester.id !== filters.semesterId) return false;
     return (
       filters.academicYear === 'ALL' ||
@@ -129,6 +144,17 @@ export function buildAttendanceReport(
         filters.academicYear
     );
   });
+  if (
+    semesters.length === 0 &&
+    filters.semesterId !== 'ALL' &&
+    filters.academicYear === 'ALL' &&
+    activeSemesters.length > 0
+  ) {
+    const fallbackSem = activeSemesters.find((s) => s.isActive) ?? activeSemesters[0];
+    if (fallbackSem) {
+      semesters = [fallbackSem];
+    }
+  }
 
   const semesterIds = new Set(semesters.map((semester) => semester.id));
   const semesterNameById = new Map(semesters.map((semester) => [semester.id, semester.name]));
@@ -193,9 +219,12 @@ export function buildAttendanceReport(
 
     const endCursor =
       effectiveEnd && effectiveEnd < options.todayISO ? effectiveEnd : options.todayISO;
-    const lookbackFromRange = effectiveStart
-      ? Math.min(3660, Math.max(0, diffDaysInclusive(effectiveStart, endCursor)))
-      : 365;
+    const lookbackFromRange = computeSemesterLookbackDays(
+      endCursor,
+      effectiveStart || undefined,
+      365,
+      3660,
+    );
 
     const generated = buildEngineSessionsFromSchedule({
       attendanceRecords: semesterRecords,
@@ -629,7 +658,7 @@ export function buildAttendanceReportHtml(report: AttendanceReportData): string 
   const attendanceOsLogoSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="AttendanceOS"><rect width="48" height="48" rx="12" fill="#0B4F9C"/><rect x="10" y="13" width="28" height="25" rx="5" fill="#ffffff"/><path d="M10 18a5 5 0 0 1 5-5h18a5 5 0 0 1 5 5v3H10z" fill="#3B82F6"/><path d="m17 28 4 4 10-10" fill="none" stroke="#0B4F9C" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
   return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><style>
-    @page { size: A4 portrait; margin: 12mm 11mm 16mm; }
+    @page { size: A4 portrait; margin: 12mm 11mm 14mm; }
     * { box-sizing: border-box; }
     body { margin: 0; background: #ffffff; color: #162B4D; font: 9pt -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; line-height: 1.38; }
     .top-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 2px solid #D6E4F5; padding-bottom: 10px; margin-bottom: 12px; }
@@ -702,14 +731,10 @@ export function buildAttendanceReportHtml(report: AttendanceReportData): string 
     .hc-can { background: #E2E8F0; color: #334155; }
     .formula-note { font-size: 7.4pt; color: #5D7491; margin: 5px 0 0; }
 
-    @page { @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 7.5pt Arial, sans-serif; color: #4A6484; } }
-    footer { margin-top: 12px; border-top: 1.5px solid #D6E4F5; padding-top: 6px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 7.2pt; color: #4A6484; }
+    footer { margin-top: 14px; border-top: 1.5px solid #D6E4F5; padding-top: 6px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 7.2pt; color: #4A6484; break-inside: avoid; }
     .ft-brand { display: flex; align-items: center; gap: 5px; font-weight: 700; color: #0B3B75; }
     .ft-brand svg { width: 14px; height: 14px; }
     .ft-disc { text-align: center; flex: 1; }
-    @media print {
-      footer { position: fixed; bottom: -11mm; left: 0; right: 0; background: #ffffff; }
-    }
     @media screen {
       body { padding: 18px; max-width: 900px; margin: auto; }
     }

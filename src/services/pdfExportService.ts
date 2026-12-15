@@ -219,6 +219,29 @@ export async function generateShareablePdfFile(
     throw new Error('Could not create a local PDF file on this device.');
   }
 
+  const writePdfTarget = async (destUri: string): Promise<boolean> => {
+    try {
+      const existing = await LegacyFileSystem.getInfoAsync(destUri);
+      if (existing.exists) {
+        await LegacyFileSystem.deleteAsync(destUri, { idempotent: true });
+      }
+      if (printed.base64) {
+        await LegacyFileSystem.writeAsStringAsync(destUri, printed.base64, {
+          encoding: LegacyFileSystem.EncodingType.Base64,
+        });
+      } else if (printed.uri) {
+        await LegacyFileSystem.copyAsync({
+          from: printed.uri,
+          to: destUri,
+        });
+      }
+      const copiedInfo = await LegacyFileSystem.getInfoAsync(destUri);
+      return Boolean(copiedInfo.exists && (copiedInfo.size ?? 0) > 0);
+    } catch {
+      return false;
+    }
+  };
+
   let targetUri = printed.uri;
   const targetDir = LegacyFileSystem.cacheDirectory ?? LegacyFileSystem.documentDirectory;
   if (targetDir) {
@@ -237,27 +260,15 @@ export async function generateShareablePdfFile(
     }
     const namedUri = `${destDir}${finalName}`;
     await cleanupTemporaryPdfFiles(namedUri);
-    try {
-      const existingNamed = await LegacyFileSystem.getInfoAsync(namedUri);
-      if (existingNamed.exists) {
-        await LegacyFileSystem.deleteAsync(namedUri, { idempotent: true });
+    const wroteNested = await writePdfTarget(namedUri);
+    if (wroteNested) {
+      targetUri = namedUri;
+    } else if (destDir !== targetDir) {
+      const flatUri = `${targetDir}${finalName}`;
+      await cleanupTemporaryPdfFiles(flatUri);
+      if (await writePdfTarget(flatUri)) {
+        targetUri = flatUri;
       }
-      if (printed.base64) {
-        await LegacyFileSystem.writeAsStringAsync(namedUri, printed.base64, {
-          encoding: LegacyFileSystem.EncodingType.Base64,
-        });
-      } else if (printed.uri) {
-        await LegacyFileSystem.copyAsync({
-          from: printed.uri,
-          to: namedUri,
-        });
-      }
-      const copiedInfo = await LegacyFileSystem.getInfoAsync(namedUri);
-      if (copiedInfo.exists && (copiedInfo.size ?? 0) > 0) {
-        targetUri = namedUri;
-      }
-    } catch (err) {
-      console.warn('[PDF] Cache write skipped, falling back to print URI:', err);
     }
   }
 
@@ -349,12 +360,20 @@ export async function previewPdfDocument(generatedPdf: GeneratedPdfResult): Prom
     uriToPreview = recreated.uri;
   }
 
-  const pdf = new File(uriToPreview);
-  if (!(await pdf.canPreview({ mimeType: 'application/pdf' }))) {
-    throw new Error('No PDF viewer is available on this device. Use Share PDF instead.');
+  try {
+    const pdf = new File(uriToPreview);
+    if (await pdf.canPreview({ mimeType: 'application/pdf' })) {
+      await pdf.preview({ mimeType: 'application/pdf', title: generatedPdf.filename });
+      return `Opened PDF preview for ${generatedPdf.filename}.`;
+    }
+  } catch (err) {
+    console.warn('[PDF] External file preview unavailable, falling back to native print preview:', err);
   }
-  await pdf.preview({ mimeType: 'application/pdf', title: generatedPdf.filename });
-  return `Opened PDF preview for ${generatedPdf.filename}.`;
+
+  // Every Android device ships with the built-in system print/PDF preview service,
+  // preventing dead-end failures when no standalone 3rd-party PDF viewer is installed.
+  await Print.printAsync({ html: generatedPdf.html });
+  return `Opened system print preview for ${generatedPdf.filename}.`;
 }
 
 /**
@@ -379,9 +398,18 @@ export async function savePdfDocumentToDevice(
         base64Data = recreated.base64;
       }
       if (!base64Data && sourceUri) {
-        base64Data = await LegacyFileSystem.readAsStringAsync(sourceUri, {
-          encoding: LegacyFileSystem.EncodingType.Base64,
-        });
+        try {
+          base64Data = await LegacyFileSystem.readAsStringAsync(sourceUri, {
+            encoding: LegacyFileSystem.EncodingType.Base64,
+          });
+        } catch {
+          const recreated = await generateShareablePdfFile(generatedPdf.html, generatedPdf.filename);
+          base64Data =
+            recreated.base64 ??
+            (await LegacyFileSystem.readAsStringAsync(recreated.uri, {
+              encoding: LegacyFileSystem.EncodingType.Base64,
+            }));
+        }
       }
     }
     if (!base64Data) {
@@ -396,15 +424,24 @@ export async function savePdfDocumentToDevice(
       };
     }
 
-    const destination = await LegacyFileSystem.StorageAccessFramework.createFileAsync(
-      permission.directoryUri,
-      generatedPdf.filename.replace(/\.pdf$/i, ''),
-      'application/pdf',
-    );
-    await LegacyFileSystem.StorageAccessFramework.writeAsStringAsync(destination, base64Data, {
-      encoding: LegacyFileSystem.EncodingType.Base64,
-    });
-    return { message: `Saved ${generatedPdf.filename}.` };
+    try {
+      const destination = await LegacyFileSystem.StorageAccessFramework.createFileAsync(
+        permission.directoryUri,
+        generatedPdf.filename.replace(/\.pdf$/i, ''),
+        'application/pdf',
+      );
+      await LegacyFileSystem.StorageAccessFramework.writeAsStringAsync(destination, base64Data, {
+        encoding: LegacyFileSystem.EncodingType.Base64,
+      });
+      return { message: `Saved ${generatedPdf.filename}.` };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      throw new Error(
+        msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('security')
+          ? 'Could not write to that system folder. Choose a subfolder inside Documents or Downloads.'
+          : msg || 'Could not save the PDF to the selected folder.',
+      );
+    }
   }
 
   const shared = await sharePdfDocument({

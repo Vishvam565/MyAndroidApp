@@ -480,5 +480,32 @@ describe('AttendanceOS report data and PDF HTML', () => {
     expect(html).toContain('14 Sept 2026');
     expect(html).toContain('20 Sept 2026');
     expect(html).toContain('75.00%');
+    expect(html).not.toContain('@bottom-right');
+    expect(html).not.toContain('bottom: -11mm');
+  });
+
+  it('recovers active report data when selected semesterId was deleted or semesters metadata is missing', () => {
+    const deletedSemState = makeState({
+      semesters: [
+        { ...makeSemester('sem-del', 'Deleted Sem', '2025'), deletedAt: stamp, isActive: true },
+        makeSemester('sem-4', 'Semester 4 · 2025-26', '2025'),
+      ],
+    });
+    const fallbackToActive = buildAttendanceReport(
+      deletedSemState,
+      { ...DEFAULT_REPORT_FILTERS, semesterId: 'sem-del' },
+      { todayISO: '2026-09-22', generatedAt: new Date(stamp) },
+    );
+    expect(fallbackToActive.attendance.subjects.map((s) => s.subjectId)).toEqual(['cs401']);
+    expect(fallbackToActive.attendance.overall.presentCount).toBe(1);
+
+    const noSemesterMetadata = makeState({ semesters: [] });
+    const implicitReport = buildAttendanceReport(
+      noSemesterMetadata,
+      { ...DEFAULT_REPORT_FILTERS, semesterId: 'ALL' },
+      { todayISO: '2026-09-22', generatedAt: new Date(stamp) },
+    );
+    expect(implicitReport.attendance.subjects.length).toBe(2);
+    expect(implicitReport.attendance.overall.presentCount).toBe(2);
   });
 });

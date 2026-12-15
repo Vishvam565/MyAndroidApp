@@ -91,6 +91,10 @@ export const PALETTES: Record<"light" | "dark", AppPalette> = {
 
 export const ThemeModeContext = createContext<"light" | "dark">("light");
 
+export function useThemeMode(): "light" | "dark" {
+  return useContext(ThemeModeContext);
+}
+
 export function useAppPalette(): AppPalette {
   return PALETTES[useContext(ThemeModeContext)];
 }

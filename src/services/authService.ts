@@ -1,6 +1,9 @@
 import {
   createUserWithEmailAndPassword,
+  deleteUser,
+  EmailAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
@@ -96,4 +99,33 @@ export async function signOutCurrentUser(): Promise<void> {
   const auth = getFirebaseAuth();
   if (!auth) return;
   await signOut(auth);
+}
+
+export async function reauthenticateCurrentUser(password: string): Promise<AuthUserSummary> {
+  const auth = getFirebaseAuth();
+  const user = auth?.currentUser;
+  if (!auth || !user || !user.email) {
+    throw new Error('Sign in with an email and password account to verify deletion.');
+  }
+  if (!password) {
+    throw new Error('Please enter your current password to confirm account deletion.');
+  }
+  try {
+    const credential = EmailAuthProvider.credential(user.email, password);
+    const refreshed = await reauthenticateWithCredential(user, credential);
+    return { uid: refreshed.user.uid, email: refreshed.user.email };
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  }
+}
+
+export async function deleteCurrentAuthUser(): Promise<void> {
+  const auth = getFirebaseAuth();
+  const user = auth?.currentUser;
+  if (!auth || !user) return;
+  try {
+    await deleteUser(user);
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  }
 }
