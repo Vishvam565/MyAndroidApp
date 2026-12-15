@@ -17,6 +17,19 @@ import {
 } from "./date";
 import { parseTimeToMinutes } from "./timetableValidation";
 import { getApplicableHolidayForDate } from "./holidayEngine";
+import {
+  isSlotEffectiveOnDate,
+  normalizeSlotType,
+  slotMatchesCohortFilter,
+  splitCohortTokens,
+  type ScheduleFilterOptions,
+} from "./cohortFilters";
+
+export {
+  normalizeSlotType,
+  slotMatchesCohortFilter,
+  type ScheduleFilterOptions,
+};
 
 export type DailyClassStatus =
   "current" | "upcoming" | "completed" | "cancelled";
@@ -74,142 +87,6 @@ export interface DailyScheduleSummary {
   noClassReason: "holiday" | "no-slots" | "all-cancelled" | null;
 }
 
-export interface ScheduleFilterOptions {
-  division?: string;
-  batch?: string;
-}
-
-export function normalizeSlotType(value: string | null | undefined): SlotType {
-  const normalized = (value ?? "").trim().toLowerCase();
-  if (
-    normalized === "lab" ||
-    normalized === "practical" ||
-    normalized === "pr" ||
-    normalized === "workshop"
-  ) {
-    return "lab";
-  }
-  if (normalized === "tutorial" || normalized === "tut") {
-    return "tutorial";
-  }
-  return "lecture";
-}
-
-function cleanCohortToken(raw: string, kind: "division" | "batch"): string {
-  const trimmed = raw.trim().toUpperCase();
-  const strippedPrefix =
-    kind === "division"
-      ? trimmed.replace(/^(?:DIVISION|DIV)\s*[-:.]?\s*/i, "")
-      : trimmed.replace(/^(?:BATCH|GROUP|GRP)\s*[-:.]?\s*/i, "");
-  return strippedPrefix.replace(/[\s_-]+/g, "");
-}
-
-function splitCohortTokens(
-  value: string | undefined,
-  kind: "division" | "batch",
-): string[] {
-  if (!value) return [];
-  return value
-    .split(/[/,&+|]+/)
-    .map((part) => cleanCohortToken(part, kind))
-    .filter(Boolean);
-}
-
-function splitBatchPrefixDigits(
-  token: string,
-): { digits: string; core: string } | null {
-  const withPrefix = /^(\d{1,2})([A-Z]+\d+[A-Z]?)$/.exec(token);
-  if (withPrefix) {
-    return { digits: withPrefix[1]!, core: withPrefix[2]! };
-  }
-  const coreOnly = /^([A-Z]+\d+[A-Z]?)$/.exec(token);
-  if (coreOnly) {
-    return { digits: "", core: coreOnly[1]! };
-  }
-  return null;
-}
-
-function batchTokenMatches(
-  slotToken: string,
-  filterToken: string,
-  divisionContext: string,
-): boolean {
-  if (slotToken === "ALL" || filterToken === "ALL") return true;
-  if (slotToken === filterToken) return true;
-
-  const slotParts = splitBatchPrefixDigits(slotToken);
-  const filterParts = splitBatchPrefixDigits(filterToken);
-
-  if (slotParts && filterParts && slotParts.core === filterParts.core) {
-    if (
-      slotParts.digits === filterParts.digits ||
-      slotParts.digits === "" ||
-      filterParts.digits === ""
-    ) {
-      return true;
-    }
-  }
-
-  if (divisionContext) {
-    if (
-      /^\d{1,2}$/.test(filterToken) &&
-      (slotToken === `${divisionContext}${filterToken}` ||
-        slotParts?.core === `${divisionContext}${filterToken}`)
-    ) {
-      return true;
-    }
-    if (
-      /^\d{1,2}$/.test(slotToken) &&
-      (filterToken === `${divisionContext}${slotToken}` ||
-        filterParts?.core === `${divisionContext}${slotToken}`)
-    ) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-export function slotMatchesCohortFilter(
-  slot: Pick<TimetableSlot, "division" | "batch">,
-  filters: ScheduleFilterOptions,
-): boolean {
-  const filterDivTokens = splitCohortTokens(filters.division, "division").filter(
-    (token) => token !== "ALL",
-  );
-  const filterBatchTokens = splitCohortTokens(filters.batch, "batch").filter(
-    (token) => token !== "ALL",
-  );
-
-  if (filterDivTokens.length > 0) {
-    const slotDivTokens = splitCohortTokens(slot.division, "division");
-    if (
-      slotDivTokens.length > 0 &&
-      !slotDivTokens.includes("ALL") &&
-      !slotDivTokens.some((slotToken) => filterDivTokens.includes(slotToken))
-    ) {
-      return false;
-    }
-  }
-
-  if (filterBatchTokens.length > 0) {
-    const slotBatchTokens = splitCohortTokens(slot.batch, "batch");
-    const divisionContext = filterDivTokens[0] ?? "";
-    if (
-      slotBatchTokens.length > 0 &&
-      !slotBatchTokens.some((slotToken) =>
-        filterBatchTokens.some((filterToken) =>
-          batchTokenMatches(slotToken, filterToken, divisionContext),
-        ),
-      )
-    ) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
 export function extractScheduleFilterOptions(slots: readonly TimetableSlot[]): {
   divisions: string[];
   batches: string[];
@@ -230,18 +107,6 @@ export function extractScheduleFilterOptions(slots: readonly TimetableSlot[]): {
     divisions: Array.from(divisions).sort(),
     batches: Array.from(batches).sort(),
   };
-}
-
-function isSlotInSemester(
-  slot: TimetableSlot,
-  dateISO: ISODateString,
-  semesterById: ReadonlyMap<string, Semester>,
-): boolean {
-  const semester = semesterById.get(slot.semesterId);
-  // Keep legacy slots visible when their semester record is unavailable.
-  return (
-    !semester || (dateISO >= semester.startDate && dateISO <= semester.endDate)
-  );
 }
 
 function classifyPeriodStatus(
@@ -333,7 +198,7 @@ export function buildDailySchedule(params: {
       !slot.deletedAt &&
       slot.isVerified !== false &&
       slot.dayOfWeek === dayOfWeek &&
-      isSlotInSemester(slot, dateISO, semesterById) &&
+      isSlotEffectiveOnDate(slot, dateISO, semesterById) &&
       slotMatchesCohortFilter(slot, filters),
   );
 

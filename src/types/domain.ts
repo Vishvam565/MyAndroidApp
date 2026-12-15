@@ -9,10 +9,12 @@ export type DayOfWeek = 0 | 1 | 2 | 3 | 4 | 5 | 6; // 0 = Sunday ... 6 = Saturda
 export type AttendanceStatus =
   "PRESENT" | "ABSENT" | "CANCELLED" | "NOT_MARKED";
 
-export type SlotType = "lecture" | "lab" | "tutorial";
+export type SlotType = "lecture" | "lab" | "tutorial" | "activity";
 
 export type DetectedSessionType =
-  "theory" | "practical" | "tutorial" | "unknown";
+  "theory" | "practical" | "tutorial" | "activity" | "unknown";
+
+export type TimetableCommitMode = "append" | "replace" | "revision";
 
 export interface StudentProfileInput {
   studentName?: string;
@@ -82,6 +84,9 @@ export interface TimetableSlot {
   batch?: string;
   slotType?: SlotType;
   isVerified?: boolean;
+  effectiveFrom?: ISODateString;
+  effectiveTo?: ISODateString;
+  timetableVersion?: number;
   createdAt: ISOTimestamp;
   updatedAt: ISOTimestamp;
   revision?: number;
@@ -165,6 +170,7 @@ export interface ParsedTimetableRecord {
   confidence: number;
   warnings: string[];
   needsReview: boolean;
+  source?: "ai" | "manual";
 }
 
 export type { ThemePreference } from "../utils/themePreference";

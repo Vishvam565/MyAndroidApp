@@ -13,11 +13,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import {
-  ActionButton,
-  Card,
-  Chip,
-} from "@/components/attend/UiPrimitives";
+import { Badge, ActionButton, Card, Chip } from "@/components/attend/UiPrimitives";
 import { ThemeToggleButton } from "@/components/ThemeToggleButton";
 import {
   ACADEMIC_YEAR_OPTIONS,
@@ -29,6 +25,8 @@ import {
 import { useAppPalette } from "@/constants/palette";
 import { useAttendance } from "@/context/AttendanceContext";
 import {
+  extractAcademicStartYear,
+  formatAcademicYearFourYearRange,
   type ProfileFieldErrors,
   validateStudentProfileInput,
 } from "@/utils/profileValidation";
@@ -48,13 +46,15 @@ export default function OnboardingScreen() {
   const [semester, setSemester] = useState<string>(SEMESTER_OPTIONS[0]);
   const [division, setDivision] = useState("");
   const [batch, setBatch] = useState("");
-  const [academicYear, setAcademicYear] = useState<string>(
-    ACADEMIC_YEAR_OPTIONS[1],
-  );
+  const [academicStartYear, setAcademicStartYear] = useState<string>("2025");
+  const computedAcademicYear =
+    formatAcademicYearFourYearRange(academicStartYear);
   const [target, setTarget] = useState(DEFAULT_ATTENDANCE_TARGET);
   const [errors, setErrors] = useState<ProfileFieldErrors>({});
 
   const handleSubmitProfile = () => {
+    const formattedAcademicYear =
+      formatAcademicYearFourYearRange(academicStartYear);
     const result = validateStudentProfileInput({
       studentName,
       collegeName,
@@ -62,7 +62,7 @@ export default function OnboardingScreen() {
       semester,
       division,
       batch,
-      academicYear,
+      academicYear: formattedAcademicYear ?? academicStartYear,
       defaultTargetPercentage: target,
     });
 
@@ -220,17 +220,64 @@ export default function OnboardingScreen() {
                 </View>
 
                 <Text style={[styles.fieldLabel, { color: p.textSecondary }]}>
-                  Academic Year *
+                  Academic Start Year * (4-Year Span)
                 </Text>
-                <View style={styles.chipRow}>
-                  {ACADEMIC_YEAR_OPTIONS.map((yr) => (
-                    <Chip
-                      key={yr}
-                      label={yr}
-                      selected={academicYear === yr}
-                      onPress={() => setAcademicYear(yr)}
-                    />
-                  ))}
+                <View style={styles.yearInputRow}>
+                  <TextInput
+                    value={academicStartYear}
+                    onChangeText={(v) =>
+                      setAcademicStartYear(v.replace(/\D/g, "").slice(0, 4))
+                    }
+                    placeholder="Start Year (e.g. 2025)"
+                    placeholderTextColor={p.textMuted}
+                    keyboardType="number-pad"
+                    maxLength={4}
+                    style={[
+                      styles.input,
+                      {
+                        flex: 1,
+                        backgroundColor: p.cardMuted,
+                        borderColor: errors.academicYear ? p.danger : p.border,
+                        borderRadius: 15,
+                        color: p.text,
+                      },
+                    ]}
+                  />
+                  <Badge
+                    label={computedAcademicYear ?? "YYYY-YYYY"}
+                    tone={computedAcademicYear ? "primary" : "neutral"}
+                  />
+                </View>
+                <View style={styles.yearPresetRow}>
+                  {ACADEMIC_YEAR_OPTIONS.map((yr) => {
+                    const yrStart = extractAcademicStartYear(yr);
+                    const selected = computedAcademicYear === yr;
+                    return (
+                      <Pressable
+                        key={yr}
+                        accessibilityRole="button"
+                        onPress={() => setAcademicStartYear(yrStart)}
+                        style={[
+                          styles.yearPresetBtn,
+                          {
+                            backgroundColor: selected ? p.primary : p.cardMuted,
+                            borderColor: selected ? p.primary : p.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          style={[
+                            styles.yearPresetText,
+                            { color: selected ? p.accentText : p.textSecondary },
+                          ]}
+                        >
+                          {yr}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
                 {errors.academicYear ? (
                   <Text style={[styles.errorText, { color: p.danger }]}>
@@ -420,6 +467,22 @@ const styles = StyleSheet.create({
   },
   errorText: { fontSize: 12, fontWeight: "600" },
   chipRow: { flexDirection: "row", gap: 8, paddingVertical: 2 },
+  yearInputRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  yearPresetRow: { flexDirection: "row", gap: 6, paddingVertical: 2 },
+  yearPresetBtn: {
+    flex: 1,
+    paddingHorizontal: 4,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  yearPresetText: {
+    fontSize: 12,
+    fontWeight: "700",
+    textAlign: "center",
+  },
   twoCol: { flexDirection: "row", gap: 12 },
   targetRow: {
     flexDirection: "row",

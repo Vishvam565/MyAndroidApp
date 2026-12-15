@@ -1,10 +1,16 @@
+import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
   useWindowDimensions,
 } from "react-native";
@@ -33,8 +39,19 @@ export default function SubjectDetailScreen() {
   const isWideLayout = width >= 600;
   const p = useAppPalette();
   const router = useRouter();
-  const { state, activeSemester, updateSubjectTarget, deleteSubject } =
-    useAttendance();
+  const {
+    state,
+    activeSemester,
+    updateSubjectTarget,
+    updateSubjectDetails,
+    deleteSubject,
+  } = useAttendance();
+
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editCode, setEditCode] = useState("");
+  const [editName, setEditName] = useState("");
+  const [editInstructor, setEditInstructor] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
 
   const subject = state.subjects.find((s) => !s.deletedAt && s.id === id);
   const todayISO = getTodayISODate();
@@ -105,6 +122,29 @@ export default function SubjectDetailScreen() {
   }
 
   const target = subject.targetPercentage ?? defaultTarget;
+
+  const openEditModal = () => {
+    setEditCode(subject.code);
+    setEditName(subject.name);
+    setEditInstructor(subject.instructor ?? "");
+    setEditError(null);
+    setEditModalOpen(true);
+  };
+
+  const handleSaveSubjectEdit = () => {
+    const res = updateSubjectDetails({
+      subjectId: subject.id,
+      code: editCode,
+      name: editName,
+      instructor: editInstructor,
+    });
+    if (!res.ok) {
+      setEditError(res.error ?? "Unable to update subject.");
+      return;
+    }
+    setEditError(null);
+    setEditModalOpen(false);
+  };
 
   const confirmDelete = () => {
     Alert.alert(
@@ -194,6 +234,19 @@ export default function SubjectDetailScreen() {
             label={`${breakdown.overall.presentCount}/${breakdown.overall.totalEligibleSessions} counted`}
             tone="neutral"
           />
+          <Pressable
+            accessibilityRole="button"
+            onPress={openEditModal}
+            style={[
+              styles.editPill,
+              { backgroundColor: p.primarySoft, borderColor: p.border },
+            ]}
+          >
+            <Ionicons name="create-outline" size={14} color={p.primary} />
+            <Text style={[styles.editPillText, { color: p.primary }]}>
+              Edit Subject
+            </Text>
+          </Pressable>
         </View>
       </Card>
 
@@ -303,6 +356,124 @@ export default function SubjectDetailScreen() {
         onPress={confirmDelete}
         style={{ marginTop: 8 }}
       />
+
+      <Modal
+        visible={editModalOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setEditModalOpen(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          style={[styles.modalBackdrop, { backgroundColor: "rgba(0,0,0,0.5)" }]}
+        >
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: p.card, borderColor: p.border },
+            ]}
+          >
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: p.text }]}>
+                Edit Subject
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setEditModalOpen(false)}
+                hitSlop={10}
+              >
+                <Ionicons name="close" size={22} color={p.textMuted} />
+              </Pressable>
+            </View>
+
+            <View style={{ gap: 10 }}>
+              <Text style={[styles.fieldLabel, { color: p.textSecondary }]}>
+                Subject Code
+              </Text>
+              <TextInput
+                value={editCode}
+                onChangeText={(v) => {
+                  setEditCode(v.toUpperCase());
+                  setEditError(null);
+                }}
+                placeholder="e.g. CS501"
+                placeholderTextColor={p.textMuted}
+                autoCapitalize="characters"
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: p.cardMuted,
+                    borderColor: p.border,
+                    color: p.text,
+                  },
+                ]}
+              />
+
+              <Text style={[styles.fieldLabel, { color: p.textSecondary }]}>
+                Subject Name
+              </Text>
+              <TextInput
+                value={editName}
+                onChangeText={(v) => {
+                  setEditName(v);
+                  setEditError(null);
+                }}
+                placeholder="e.g. Operating Systems"
+                placeholderTextColor={p.textMuted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: p.cardMuted,
+                    borderColor: p.border,
+                    color: p.text,
+                  },
+                ]}
+              />
+
+              <Text style={[styles.fieldLabel, { color: p.textSecondary }]}>
+                Faculty / Instructor (Optional)
+              </Text>
+              <TextInput
+                value={editInstructor}
+                onChangeText={setEditInstructor}
+                placeholder="Instructor name"
+                placeholderTextColor={p.textMuted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: p.cardMuted,
+                    borderColor: p.border,
+                    color: p.text,
+                  },
+                ]}
+              />
+
+              {editError ? (
+                <Text
+                  style={{ color: p.danger, fontSize: 12, fontWeight: "700" }}
+                >
+                  {editError}
+                </Text>
+              ) : null}
+
+              <View style={styles.modalActions}>
+                <ActionButton
+                  title="Cancel"
+                  variant="outline"
+                  onPress={() => setEditModalOpen(false)}
+                  style={{ flex: 0.7 }}
+                />
+                <ActionButton
+                  title="Save Changes"
+                  icon="checkmark"
+                  onPress={handleSaveSubjectEdit}
+                  style={{ flex: 1 }}
+                />
+              </View>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </ScrollView>
   );
 }
@@ -357,4 +528,53 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   logDate: { fontSize: 14, fontWeight: "700" },
+  editPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  editPillText: {
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  modalBackdrop: {
+    flex: 1,
+    justifyContent: "flex-end",
+    padding: 12,
+  },
+  modalCard: {
+    borderWidth: 1,
+    borderRadius: 20,
+    padding: 16,
+    gap: 12,
+  },
+  modalHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: "800",
+  },
+  fieldLabel: {
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  input: {
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+  },
+  modalActions: {
+    flexDirection: "row",
+    gap: 8,
+    marginTop: 4,
+  },
 });

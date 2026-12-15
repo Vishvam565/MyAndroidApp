@@ -118,7 +118,15 @@ import {
   type AttendanceWarningItem,
 } from "@/utils/attendanceWarnings";
 import { getTodayISODate, parseISODateLocal, shiftISODate } from "@/utils/date";
+import { normalizeMultiBatchInput } from "@/utils/cohortFilters";
 import { buildDailySchedule } from "@/utils/scheduleEngine";
+import {
+  commitTimetableDraftToState,
+  normalizeCommitOptions,
+  updateSubjectInState,
+  type CommitTimetableOptions,
+  type UpdateSubjectDetailsInput,
+} from "@/utils/timetableVersioning";
 
 interface AddSlotInput {
   subjectId?: string;
@@ -167,10 +175,13 @@ interface AttendanceContextValue {
   addManualSlot: (input: AddSlotInput) => void;
   deleteSlot: (slotId: string) => void;
   updateSubjectTarget: (subjectId: string, targetPercentage: number) => void;
+  updateSubjectDetails: (
+    input: Omit<UpdateSubjectDetailsInput, "nowISO">,
+  ) => { ok: boolean; error?: string };
   deleteSubject: (subjectId: string) => void;
   commitParsedTimetable: (
     records: readonly ParsedTimetableRecord[],
-    replaceExisting: boolean,
+    replaceExistingOrOptions?: boolean | CommitTimetableOptions,
   ) => void;
   markAttendance: (params: {
     dateISO: ISODateString;
@@ -1042,7 +1053,7 @@ export function AttendanceProvider({
           faculty: input.faculty?.trim() || undefined,
           division: input.division?.trim() || prev.profile?.division,
           batch:
-            input.batch?.trim() ||
+            (input.batch ? normalizeMultiBatchInput(input.batch) ?? undefined : undefined) ||
             (input.slotType === "lab" ? prev.profile?.batch : undefined),
           slotType: input.slotType,
           isVerified: true,
@@ -1102,6 +1113,18 @@ export function AttendanceProvider({
     [updateAndPersist],
   );
 
+  const updateSubjectDetails = useCallback(
+    (input: Omit<UpdateSubjectDetailsInput, "nowISO">) => {
+      const previewCheck = updateSubjectInState(state, input);
+      if (!previewCheck.ok) {
+        return { ok: false, error: previewCheck.error };
+      }
+      updateAndPersist((prev) => updateSubjectInState(prev, input).nextState);
+      return { ok: true };
+    },
+    [state, updateAndPersist],
+  );
+
   const deleteSubject = useCallback(
     (subjectId: string) => {
       updateAndPersist((prev) => {
@@ -1129,116 +1152,38 @@ export function AttendanceProvider({
   );
 
   const commitParsedTimetable = useCallback(
-    (records: readonly ParsedTimetableRecord[], replaceExisting: boolean) => {
+    (
+      records: readonly ParsedTimetableRecord[],
+      replaceExistingOrOptions?: boolean | CommitTimetableOptions,
+    ) => {
+      const normalizedOpts = normalizeCommitOptions(replaceExistingOrOptions);
+      let savedCount = 0;
+      let savedVersion = 1;
+      let savedEffectiveDate = normalizedOpts.effectiveDate;
+
       updateAndPersist((prev) => {
-        const now = new Date().toISOString();
-        const semester = ensureSemester(prev, prev.profile);
-        const semesters =
-          prev.semesters.length > 0 ? prev.semesters : [semester];
-
-        const nextSubjects = replaceExisting ? [] : [...prev.subjects];
-        const nextSlots = replaceExisting ? [] : [...prev.slots];
-        const claimedSlotIds = new Set<string>();
-
-        for (const rec of records) {
-          if (rec.dayOfWeek === null || !rec.startTime || !rec.endTime)
-            continue;
-
-          const code = (
-            rec.subjectCode ??
-            rec.subjectName?.slice(0, 6) ??
-            "SUB"
-          ).toUpperCase();
-          const name = rec.subjectName?.trim() || code;
-
-          let subject = nextSubjects.find(
-            (s) =>
-              s.code.toUpperCase() === code ||
-              s.name.toLowerCase() === name.toLowerCase(),
-          );
-
-          if (!subject) {
-            const existingPrevSub = prev.subjects.find(
-              (s) =>
-                s.code.toUpperCase() === code ||
-                s.name.toLowerCase() === name.toLowerCase(),
-            );
-            subject = existingPrevSub
-              ? { ...existingPrevSub, updatedAt: now }
-              : {
-                  id: makeId("sub"),
-                  semesterId: semester.id,
-                  code,
-                  name,
-                  color:
-                    SUBJECT_COLORS[nextSubjects.length % SUBJECT_COLORS.length],
-                  targetPercentage:
-                    prev.profile?.defaultTargetPercentage ??
-                    DEFAULT_ATTENDANCE_TARGET,
-                  instructor: rec.faculty?.trim() || undefined,
-                  createdAt: now,
-                  updatedAt: now,
-                };
-            nextSubjects.push(subject);
-          }
-
-          const slotType: SlotType =
-            rec.sessionType === "practical"
-              ? "lab"
-              : rec.sessionType === "tutorial"
-                ? "tutorial"
-                : "lecture";
-
-          const division = rec.division ?? prev.profile?.division;
-          const batch =
-            rec.batch ?? (slotType === "lab" ? prev.profile?.batch : undefined);
-
-          const reusableSlot = replaceExisting
-            ? prev.slots.find(
-                (s) =>
-                  !claimedSlotIds.has(s.id) &&
-                  s.subjectId === subject!.id &&
-                  s.dayOfWeek === rec.dayOfWeek &&
-                  s.startTime === rec.startTime &&
-                  (s.slotType ?? "lecture") === slotType &&
-                  (s.division ?? "") === (division ?? "") &&
-                  (s.batch ?? "") === (batch ?? ""),
-              )
-            : undefined;
-
-          if (reusableSlot) {
-            claimedSlotIds.add(reusableSlot.id);
-          }
-
-          nextSlots.push({
-            id: reusableSlot?.id ?? makeId("slot"),
-            semesterId: semester.id,
-            subjectId: subject.id,
-            dayOfWeek: rec.dayOfWeek,
-            startTime: rec.startTime,
-            endTime: rec.endTime,
-            room: rec.room ?? undefined,
-            faculty: rec.faculty ?? undefined,
-            division,
-            batch,
-            slotType,
-            isVerified: true,
-            createdAt: reusableSlot?.createdAt ?? now,
-            updatedAt: now,
-          });
-        }
-
-        return {
-          ...prev,
-          semesters,
-          subjects: nextSubjects,
-          slots: nextSlots,
-        };
+        const result = commitTimetableDraftToState(
+          prev,
+          records,
+          replaceExistingOrOptions,
+        );
+        savedCount = result.savedSlotCount;
+        savedVersion = result.versionNumber;
+        savedEffectiveDate = result.effectiveDate;
+        return result.nextState;
       });
+      const countForMsg = savedCount || records.length;
+      const versionNote =
+        normalizedOpts.mode === "revision" && savedEffectiveDate
+          ? ` (v${savedVersion}, effective ${savedEffectiveDate})`
+          : "";
       emitNotification({
         id: `tt-import-${getTodayISODate()}`,
-        title: "Timetable Updated",
-        message: `${records.length} verified class slot${records.length === 1 ? "" : "s"} saved to your timetable.`,
+        title:
+          normalizedOpts.mode === "revision"
+            ? "Revised Timetable Saved"
+            : "Timetable Updated",
+        message: `${countForMsg} verified class slot${countForMsg === 1 ? "" : "s"} saved to your timetable${versionNote}.`,
         category: "timetable",
         actionRoute: "/(tabs)/timetable",
         priority: "normal",
@@ -2075,6 +2020,7 @@ export function AttendanceProvider({
       addManualSlot,
       deleteSlot,
       updateSubjectTarget,
+      updateSubjectDetails,
       deleteSubject,
       commitParsedTimetable,
       markAttendance,
@@ -2122,6 +2068,7 @@ export function AttendanceProvider({
       addManualSlot,
       deleteSlot,
       updateSubjectTarget,
+      updateSubjectDetails,
       deleteSubject,
       commitParsedTimetable,
       markAttendance,

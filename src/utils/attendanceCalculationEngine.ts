@@ -13,10 +13,11 @@ import type {
 import { parseISODateLocal, shiftISODate, getCurrentDayOfWeek } from "@/utils/date";
 import { getApplicableHolidayForDate } from "@/utils/holidayEngine";
 import {
+  isSlotEffectiveOnDate,
   normalizeSlotType,
   slotMatchesCohortFilter,
   type ScheduleFilterOptions,
-} from "@/utils/scheduleEngine";
+} from "@/utils/cohortFilters";
 
 export type SessionCategoryFilter = "ALL" | "THEORY" | "PRACTICAL";
 
@@ -477,11 +478,7 @@ export function buildEngineSessionsFromSchedule(params: {
 
     if (daySlots) {
       for (const slot of daySlots) {
-        const semester = semesterById.get(slot.semesterId);
-        if (
-          semester &&
-          (dateISO < semester.startDate || dateISO > semester.endDate)
-        ) {
+        if (!isSlotEffectiveOnDate(slot, dateISO, semesterById)) {
           continue;
         }
         const key = `${dateISO}__${slot.id}`;
