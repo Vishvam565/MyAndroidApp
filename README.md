@@ -70,11 +70,12 @@ Only user-entered, user-imported, or user-marked data is displayed—no hardcode
 | Area | Implemented Capabilities |
 |---|---|
 | **Onboarding & Auth** | Welcome screen (`Sign In`, `Create Account`, `Continue Offline`), Academic Profile setup (`Save & Go to Dashboard`), Email/Password auth & password reset via Firebase Auth |
-| **Dashboard (`Home`)** | Overall, Theory, and Practical/Lab percentages, Present/Absent/Cancelled/Pending counts, low-attendance warnings, Cloud Sync banner, and Today's Schedule |
+| **Dashboard (`Home`)** | Overall, Theory, and Practical/Lab percentages, Present/Absent/Cancelled/Pending counts, tappable **Pending** modal to mark unmarked classes directly, low-attendance warnings, Cloud Sync banner, and Today's Schedule |
 | **Timetable** | Weekday chips (`Mon`–`Sun`), Division & Batch filter pills, manual **Add Slot**, slot deletion, **Import Timetable** text parser, and Holiday view |
-| **Attendance** | Date navigation (`<`, `>`, `Jump to Today`), 1-tap `Present`, `Absent`, `No Class` debounced marking, **Holidays** & **Mark/Remove Holiday** |
-| **Subject Details** | Subject-level Overall / Theory / Practical breakdown, custom target threshold stepper (`-5%` / `+5%`, clamped `50%`–`95%`), and subject deletion |
-| **Reports & PDF** | Overall & subject-wise breakdown cards, **Preview PDF** and **Share PDF** generated via `expo-print` and `expo-sharing` |
+| **Attendance** | Date navigation (`<`, `>`, `Jump to Today`), instant `Present`, `Absent`, `No Class` marking (with automatic `Pending` badge on unmarked finished classes), **Holidays** & **Mark/Remove Holiday** |
+| **Subject Breakdown (`Subjects`)** | Dedicated tab showing subject-wise Overall / Theory / Practical breakdown, progress bars, target %, and unmarked/cancelled counts |
+| **Subject Details** | Subject-level Overall / Theory / Practical breakdown, custom target threshold stepper (`-5%` / `+5%`, clamped `50%`–`95%`), subject editing, and subject deletion |
+| **Attendance PDF** | Dedicated header PDF icon (`src/app/pdf-report.tsx`) with date-range presets (`Full Semester`, `Last 7 Days`, `This Month`, custom `From`/`To`), **Preview PDF**, and **Share PDF** via `expo-print` and `expo-sharing` |
 | **Notification Center** | Header bell with unread badge, category filter chips, mark single/all read, delete, clear all, safe route navigation, and per-category preferences |
 | **Sync & Backup** | Outbox queue with retry/backoff, conflict detection & resolution backups, offline merge on sign-in (`claimLocalDataForUser`), JSON backup export/restore |
 | **Theming** | Full Light Mode and Dark Mode across all tabs, modals, and screens, persisted locally |
@@ -88,12 +89,14 @@ Only user-entered, user-imported, or user-marked data is displayed—no hardcode
 | `src/app/_layout.tsx` | Root Stack navigator, animated splash overlay, startup redirect guard, ThemeProvider |
 | `src/app/onboarding.tsx` | Welcome options and Student Academic Profile form |
 | `src/app/auth.tsx` | Firebase Email/Password sign-in, account creation, and password reset |
-| `src/app/(tabs)/_layout.tsx` | Floating bottom tab bar and header actions (`HeaderActions`: Notification bell + Theme toggle) |
-| `src/app/(tabs)/index.tsx` | Home Dashboard (attendance summary, warnings, today's schedule) |
+| `src/app/(tabs)/_layout.tsx` | 5-tab floating bottom navigation bar (`Home`, `Timetable`, `Attendance`, `Subjects`, `Profile`) and `HeaderActions` (PDF icon + Notification bell + Theme toggle) |
+| `src/app/(tabs)/index.tsx` | Home Dashboard (attendance summary, tappable Pending Classes modal, warnings, today's schedule) |
 | `src/app/(tabs)/timetable.tsx` | Weekly Timetable viewer, cohort filters, manual Add Slot, Holidays |
 | `src/app/(tabs)/attendance.tsx` | Date-based attendance marking and date-level Holiday management |
-| `src/app/(tabs)/reports.tsx` | Overall & Subject breakdown summary and PDF preview/share |
-| `src/app/(tabs)/profile.tsx` | Profile editing, Cloud Sync & Account, Conflict Review, Preferences, Notification Preferences, JSON Backup/Restore |
+| `src/app/(tabs)/subjects.tsx` | Dedicated Subject Breakdown tab (Theory & Practical breakdown per subject) |
+| `src/app/(tabs)/profile.tsx` | Profile editing, Cloud Sync & Account (with schema validation recovery), Conflict Review, Preferences, Notification Preferences, JSON Backup/Restore |
+| `src/app/pdf-report.tsx` | Attendance PDF date-range selector, Preview PDF, and Share PDF screen |
+| `src/config.ts` | Single source of truth for `EXPO_PUBLIC_FIREBASE_*` config and startup `[BackendSelfCheck]` diagnostics |
 | `src/app/timetable-import.tsx` | Timetable text parser with editable review cards (`Batch`, `Division`, `Room`, `Session Type`) |
 | `src/app/subject/[id].tsx` | Subject Details and custom attendance target threshold controls |
 | `src/app/notifications.tsx` | Dedicated Notification Center with filters, read/unread state, and safe route navigation |
@@ -328,8 +331,8 @@ $$\text{Attendance \%} = \frac{\text{Present}}{\text{Present} + \text{Absent}} \
 
 ## 21. Reports and Export Functionality
 
-- **Reports Tab (`src/app/(tabs)/reports.tsx`)**: Shows Overall Attendance %, Present/Absent/Cancelled/Not Marked counters, Theory vs Practical breakdown, and Subject breakdown cards.
-- **PDF Export (`attendanceReportPdf.ts`, `pdfExportService.ts`, `AttendancePdfExportModal.tsx`)**: Generates HTML/PDF semester attendance reports via `expo-print` and opens in-app PDF preview, save, or native share (`expo-sharing`) without external branding.
+- **Subject Breakdown Tab (`src/app/(tabs)/subjects.tsx`)**: Dedicated tab showing subject-wise Overall, Theory, and Practical/Lab attendance breakdown using the shared calculation engine.
+- **Attendance PDF (`src/app/pdf-report.tsx`, `attendanceReportPdf.ts`, `pdfExportService.ts`, `AttendancePdfExportModal.tsx`)**: Opened from the header PDF icon (`HeaderActions.tsx`). Supports custom `From`/`To` dates and presets (`Full Semester`, `Last 7 Days`, `This Month`), generating identical HTML/PDF semester attendance reports across **Preview PDF**, **Save**, and **Share PDF** (`expo-print` + `expo-sharing`) with AttendanceOS-only branding.
 
 ---
 
