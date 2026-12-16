@@ -23,10 +23,15 @@ export type SessionCategoryFilter = "ALL" | "THEORY" | "PRACTICAL";
 
 export interface AttendanceEngineSession {
   id?: string;
+  slotId?: string;
   subjectId: string;
   subjectCode?: string;
   subjectName?: string;
   date: ISODateString;
+  startTime?: string;
+  endTime?: string;
+  room?: string;
+  batch?: string;
   status: AttendanceStatus;
   slotType?: SlotType;
   targetPercentage?: number;
@@ -383,6 +388,9 @@ export function buildEngineSessionsFromSchedule(params: {
   const seenKeys = new Set<string>();
   const combined: AttendanceEngineSession[] = [];
 
+  // Deduplicate attendanceRecords by (date, slotId) keeping highest revision/timestamp
+  // so duplicate records can never double-count or disagree with buildDailyRecordStatusMap.
+  const dedupedRecords = new Map<string, AttendanceRecord>();
   for (const rec of params.attendanceRecords) {
     if (rec.deletedAt) continue;
     if (params.semesterStartDate && rec.date < params.semesterStartDate) continue;
@@ -394,6 +402,23 @@ export function buildEngineSessionsFromSchedule(params: {
     ) {
       continue;
     }
+    const key = `${rec.date}__${rec.slotId}`;
+    const prev = dedupedRecords.get(key);
+    if (!prev) {
+      dedupedRecords.set(key, rec);
+      continue;
+    }
+    const prevRev = prev.revision ?? 1;
+    const recRev = rec.revision ?? 1;
+    if (
+      recRev > prevRev ||
+      (recRev === prevRev && (rec.updatedAt ?? rec.markedAt) >= (prev.updatedAt ?? prev.markedAt))
+    ) {
+      dedupedRecords.set(key, rec);
+    }
+  }
+
+  for (const rec of dedupedRecords.values()) {
     const key = `${rec.date}__${rec.slotId}`;
     seenKeys.add(key);
     const subject = subjectMap.get(rec.subjectId);
@@ -407,10 +432,15 @@ export function buildEngineSessionsFromSchedule(params: {
 
     combined.push({
       id: rec.id,
+      slotId: rec.slotId,
       subjectId: rec.subjectId,
       subjectCode: rec.subjectCode ?? subject?.code,
       subjectName: rec.subjectName ?? subject?.name,
       date: rec.date,
+      startTime: rec.startTime ?? slot?.startTime,
+      endTime: rec.endTime ?? slot?.endTime,
+      room: slot?.room,
+      batch: slot?.batch,
       status: recordHoliday ? "CANCELLED" : rec.status,
       slotType: normalizeSlotType(rec.slotType ?? slot?.slotType),
       targetPercentage: subject?.targetPercentage,
@@ -507,10 +537,15 @@ export function buildEngineSessionsFromSchedule(params: {
         const subject = subjectMap.get(exception?.subjectId ?? slot.subjectId);
         combined.push({
           id: `pending__${key}`,
+          slotId: slot.id,
           subjectId: subject?.id ?? slot.subjectId,
           subjectCode: subject?.code ?? "",
           subjectName: subject?.name ?? "Scheduled Session",
           date: dateISO,
+          startTime: exception?.newStartTime ?? slot.startTime,
+          endTime: exception?.newEndTime ?? slot.endTime,
+          room: exception?.newRoom ?? slot.room,
+          batch: exception?.batch ?? slot.batch,
           status: "NOT_MARKED",
           slotType: normalizeSlotType(exception?.slotType ?? slot.slotType),
           targetPercentage: subject?.targetPercentage,
@@ -537,10 +572,15 @@ export function buildEngineSessionsFromSchedule(params: {
           : undefined;
         combined.push({
           id: `pending__${key}`,
+          slotId: extra.id,
           subjectId: subject?.id ?? extra.subjectId ?? extra.id,
           subjectCode: subject?.code ?? "EXTRA",
           subjectName: subject?.name ?? extra.reason ?? "Extra Class",
           date: dateISO,
+          startTime: extra.newStartTime,
+          endTime: extra.newEndTime,
+          room: extra.newRoom,
+          batch: extra.batch,
           status: "NOT_MARKED",
           slotType: normalizeSlotType(extra.slotType),
           targetPercentage: subject?.targetPercentage,

@@ -34,11 +34,12 @@ import { getTodayISODate } from '@/utils/date';
 export function useAttendancePdfExport(params: {
   state: AppPersistedState;
   activeSemester: Semester | null;
+  todayISO?: string;
   startDate?: string;
   endDate?: string;
 }) {
   const { state, activeSemester, startDate = '', endDate = '' } = params;
-  const todayISO = getTodayISODate();
+  const todayISO = params.todayISO ?? getTodayISODate();
   const [isGenerating, setIsGenerating] = useState(false);
   const [isSharing, setIsSharing] = useState(false);
   const generatingRef = useRef(false);
@@ -94,7 +95,7 @@ export function useAttendancePdfExport(params: {
       : null;
 
   const ensureCurrentPdf = async (forceFresh = false): Promise<GeneratedPdfResult> => {
-    const freshTodayISO = getTodayISODate();
+    const freshTodayISO = params.todayISO ?? getTodayISODate();
     if (
       !forceFresh &&
       inFlightPdfBuildRef.current &&

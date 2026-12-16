@@ -14,6 +14,7 @@ import {
   View,
 } from "react-native";
 
+import { useFloatingTabBarClearance } from "@/components/FloatingTabBar";
 import {
   ActionButton,
   Badge,
@@ -289,9 +290,13 @@ export default function TimetableScreen() {
     );
   };
 
+  const tabBarClearance = useFloatingTabBarClearance();
+
   return (
     <View style={{ flex: 1, backgroundColor: p.background }}>
-      <ScrollView contentContainerStyle={styles.container}>
+      <ScrollView
+        contentContainerStyle={[styles.container, { paddingBottom: tabBarClearance }]}
+      >
         <View style={styles.topActions}>
           <View style={styles.topActionCol}>
             <ActionButton

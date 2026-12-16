@@ -1249,14 +1249,33 @@ export function AttendanceProvider({
     }) => {
       updateAndPersist((prev) => {
         const now = new Date().toISOString();
+        const hasPersistedSemester = prev.semesters.some((s) => !s.deletedAt);
         const semester = ensureSemester(prev, prev.profile);
+        const nextSemesters = hasPersistedSemester
+          ? prev.semesters
+          : [...prev.semesters, semester];
         const dedupKey = getAttendanceDedupKey(params.dateISO, params.slotId);
         const wm = attWatermarksRef.current[dedupKey];
-        const existingIdx = prev.attendanceRecords.findIndex(
-          (r) => r.date === params.dateISO && r.slotId === params.slotId,
-        );
-        const existing =
-          existingIdx >= 0 ? prev.attendanceRecords[existingIdx]! : undefined;
+
+        // Find all matching records for (date, slotId) and pick the highest-revision one
+        // so duplicate records can never linger or diverge from Today's Schedule.
+        let existing: AttendanceRecord | undefined;
+        const otherRecords: AttendanceRecord[] = [];
+        for (const r of prev.attendanceRecords) {
+          if (r.date === params.dateISO && r.slotId === params.slotId) {
+            if (
+              !existing ||
+              (r.revision ?? 1) > (existing.revision ?? 1) ||
+              ((r.revision ?? 1) === (existing.revision ?? 1) &&
+                (r.updatedAt ?? r.markedAt) >= (existing.updatedAt ?? existing.markedAt))
+            ) {
+              existing = r;
+            }
+          } else {
+            otherRecords.push(r);
+          }
+        }
+
         const detId =
           existing?.id ??
           wm?.id ??
@@ -1267,42 +1286,48 @@ export function AttendanceProvider({
           );
 
         if (params.status === "NOT_MARKED") {
-          if (existingIdx < 0) return prev;
+          if (!existing) return prev;
           const nextRev =
-            Math.max(existing!.revision ?? 1, wm?.revision ?? 0) + 1;
+            Math.max(existing.revision ?? 1, wm?.revision ?? 0) + 1;
           attWatermarksRef.current[dedupKey] = {
             id: detId,
             revision: nextRev,
-            baseRevision: existing!.baseRevision ?? wm?.baseRevision ?? 0,
+            baseRevision: existing.baseRevision ?? wm?.baseRevision ?? 0,
             lastSyncedRev:
-              existing!.lastSyncedRev ??
-              existing!.baseRevision ??
+              existing.lastSyncedRev ??
+              existing.baseRevision ??
               wm?.lastSyncedRev ??
               0,
-            editCount: (existing!.editCount ?? wm?.editCount ?? 0) + 1,
+            editCount: (existing.editCount ?? wm?.editCount ?? 0) + 1,
             deletedAt: now,
           };
           return {
             ...prev,
-            attendanceRecords: prev.attendanceRecords.filter(
-              (_, idx) => idx !== existingIdx,
-            ),
+            semesters: nextSemesters,
+            attendanceRecords: otherRecords,
           };
         }
 
-        const nextRecords = [...prev.attendanceRecords];
-        if (existingIdx >= 0) {
+        const nextRecords = [...otherRecords];
+        if (existing) {
           const nextRevision =
             Math.max(
-              existing!.revision ?? (existing!.editCount ?? 0) + 1,
+              existing.revision ?? (existing.editCount ?? 0) + 1,
               wm?.revision ?? 0,
             ) + 1;
-          const nextEditCount = (existing!.editCount ?? 0) + 1;
+          const nextEditCount = (existing.editCount ?? 0) + 1;
           const nextSyncedRev =
-            existing!.lastSyncedRev ?? existing!.baseRevision ?? 0;
-          nextRecords[existingIdx] = {
-            ...existing!,
+            existing.lastSyncedRev ?? existing.baseRevision ?? 0;
+          const updated: AttendanceRecord = {
+            ...existing,
             id: detId,
+            semesterId: semester.id,
+            subjectId: params.subjectId || existing.subjectId,
+            slotType: params.slotType ?? existing.slotType,
+            startTime: params.startTime ?? existing.startTime,
+            endTime: params.endTime ?? existing.endTime,
+            subjectCode: params.subjectCode ?? existing.subjectCode,
+            subjectName: params.subjectName ?? existing.subjectName,
             status: params.status,
             updatedAt: now,
             editCount: nextEditCount,
@@ -1310,10 +1335,12 @@ export function AttendanceProvider({
             lastSyncedRev: nextSyncedRev,
             syncStatus: "pending",
           };
+          delete updated.deletedAt;
+          nextRecords.push(updated);
           attWatermarksRef.current[dedupKey] = {
             id: detId,
             revision: nextRevision,
-            baseRevision: existing!.baseRevision ?? 0,
+            baseRevision: existing.baseRevision ?? 0,
             lastSyncedRev: nextSyncedRev,
             editCount: nextEditCount,
           };
@@ -1353,6 +1380,7 @@ export function AttendanceProvider({
 
         return {
           ...prev,
+          semesters: nextSemesters,
           attendanceRecords: nextRecords,
         };
       });
@@ -1938,15 +1966,34 @@ export function AttendanceProvider({
     state.profile?.defaultTargetPercentage ?? DEFAULT_ATTENDANCE_TARGET;
 
   const overallReport = useMemo(() => {
+    const activeSemId = activeSemester?.id;
+    const scopedSubjects = state.subjects.filter(
+      (s) => !s.deletedAt && (!activeSemId || s.semesterId === activeSemId),
+    );
+    const scopedSlots = state.slots.filter(
+      (s) => !s.deletedAt && (!activeSemId || !s.semesterId || s.semesterId === activeSemId),
+    );
+    const scopedSlotIds = new Set(scopedSlots.map((s) => s.id));
+    const scopedRecords = state.attendanceRecords.filter(
+      (r) =>
+        !r.deletedAt &&
+        (!activeSemId ||
+          r.semesterId === activeSemId ||
+          scopedSlotIds.has(r.slotId)),
+    );
+    const anchorISO =
+      activeSemester?.endDate && activeSemester.endDate < todayISO
+        ? activeSemester.endDate
+        : todayISO;
     const sessions = buildEngineSessionsFromSchedule({
-      attendanceRecords: state.attendanceRecords,
-      slots: state.slots,
-      subjects: state.subjects,
+      attendanceRecords: scopedRecords,
+      slots: scopedSlots,
+      subjects: scopedSubjects,
       semesters: state.semesters,
       holidays: state.holidays,
       exceptions: state.exceptions,
-      anchorDateISO: todayISO,
-      lookbackDays: computeSemesterLookbackDays(todayISO, activeSemester?.startDate),
+      anchorDateISO: anchorISO,
+      lookbackDays: computeSemesterLookbackDays(anchorISO, activeSemester?.startDate),
       semesterStartDate: activeSemester?.startDate,
       filters: {
         division: state.profile?.division,
@@ -1956,7 +2003,7 @@ export function AttendanceProvider({
 
     return calculateOverallAttendanceReport({
       sessions,
-      subjects: state.subjects,
+      subjects: scopedSubjects,
       defaultTargetPercentage: defaultTarget,
     });
   }, [
@@ -1969,7 +2016,7 @@ export function AttendanceProvider({
     state.exceptions,
     state.profile?.division,
     state.profile?.batch,
-    activeSemester?.startDate,
+    activeSemester,
     defaultTarget,
   ]);
 

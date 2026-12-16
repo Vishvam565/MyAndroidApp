@@ -215,9 +215,8 @@ describe("notification center engine and attendance PDF removal regressions", ()
       path.resolve("src/app/(tabs)/attendance.tsx"),
       "utf8",
     );
-    const reportsSource = fs.readFileSync(
+    const reportsExists = fs.existsSync(
       path.resolve("src/app/(tabs)/reports.tsx"),
-      "utf8",
     );
     const headerActionsSource = fs.readFileSync(
       path.resolve("src/components/HeaderActions.tsx"),
@@ -228,15 +227,42 @@ describe("notification center engine and attendance PDF removal regressions", ()
       "utf8",
     );
 
-    for (const tabSource of [attendanceSource, reportsSource]) {
-      assert.equal(tabSource.includes("useAttendancePdfExport"), false);
-      assert.equal(tabSource.includes("AttendancePdfPreviewModal"), false);
-      assert.equal(tabSource.includes("Share PDF"), false);
-      assert.equal(tabSource.includes("Preview PDF"), false);
-    }
+    assert.equal(reportsExists, false);
+    assert.equal(attendanceSource.includes("useAttendancePdfExport"), false);
+    assert.equal(attendanceSource.includes("AttendancePdfPreviewModal"), false);
+    assert.equal(attendanceSource.includes("Share PDF"), false);
+    assert.equal(attendanceSource.includes("Preview PDF"), false);
 
     assert.equal(headerActionsSource.includes("/pdf-report"), true);
     assert.equal(pdfRouteSource.includes("useAttendancePdfExport"), true);
     assert.equal(pdfRouteSource.includes("AttendancePdfPreviewModal"), true);
+    assert.equal(pdfRouteSource.includes("Report Period"), true);
+    assert.equal(pdfRouteSource.includes("Preview PDF"), true);
+    assert.equal(pdfRouteSource.includes("Share PDF"), true);
+    assert.equal(pdfRouteSource.includes("PDF Report Summary"), false);
+    assert.equal(pdfRouteSource.includes("Subject-wise Summary"), false);
+
+    const subjectsSource = fs.readFileSync(
+      path.resolve("src/app/(tabs)/subjects.tsx"),
+      "utf8",
+    );
+    assert.equal(attendanceSource.includes("Subject Breakdown"), false);
+    assert.equal(attendanceSource.includes("SubjectBreakdownCard"), false);
+    assert.equal(subjectsSource.includes("Subject Breakdown"), true);
+    assert.equal(subjectsSource.includes("SubjectBreakdownCard"), true);
+
+    const tabsLayoutSource = fs.readFileSync(
+      path.resolve("src/app/(tabs)/_layout.tsx"),
+      "utf8",
+    );
+    const floatingTabBarSource = fs.readFileSync(
+      path.resolve("src/components/FloatingTabBar.tsx"),
+      "utf8",
+    );
+    assert.equal(tabsLayoutSource.includes('name="reports"'), false);
+    assert.equal(tabsLayoutSource.includes('name="subjects"'), true);
+    assert.equal(floatingTabBarSource.includes("reports:"), false);
+    assert.equal(floatingTabBarSource.includes("subjects:"), true);
+    assert.equal(resolveSafeNotificationRoute("/(tabs)/reports"), "/(tabs)");
   });
 });

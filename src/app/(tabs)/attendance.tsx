@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import React, { useCallback, useMemo, useState } from 'react';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { useFloatingTabBarClearance } from '@/components/FloatingTabBar';
 import { ClassAttendanceCard } from '@/components/attend/ClassAttendanceCard';
 import {
   confirmHolidayAction,
@@ -28,6 +29,7 @@ import {
 export default function AttendanceScreen() {
   const p = useAppPalette();
   const router = useRouter();
+  const params = useLocalSearchParams<{ date?: string; jump?: string }>();
   const { state, todayISO } = useAttendanceData();
   const {
     markAttendance,
@@ -36,8 +38,36 @@ export default function AttendanceScreen() {
     removeHoliday,
   } = useAttendanceActions();
 
-  const [selectedDateISO, setSelectedDateISO] = useState(todayISO);
+  const paramDate =
+    typeof params.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(params.date)
+      ? params.date
+      : undefined;
+  const paramJump = typeof params.jump === 'string' ? params.jump : '';
+  const paramKey = `${paramDate ?? ''}:${paramJump}`;
+  const [manualDateState, setManualDateState] = useState<{
+    paramKey: string;
+    date: string;
+  } | null>(null);
+  const selectedDateISO =
+    manualDateState && manualDateState.paramKey === paramKey
+      ? manualDateState.date
+      : (paramDate ?? todayISO);
+  const setSelectedDateISO = useCallback(
+    (updater: string | ((prev: string) => string)) => {
+      setManualDateState((prev) => {
+        const current =
+          prev && prev.paramKey === paramKey ? prev.date : (paramDate ?? todayISO);
+        const nextDate = typeof updater === 'function' ? updater(current) : updater;
+        return { paramKey, date: nextDate };
+      });
+    },
+    [paramDate, paramKey, todayISO],
+  );
   const [holidayModalOpen, setHolidayModalOpen] = useState(false);
+  const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const listTopYRef = useRef(0);
+  const cardTopYRef = useRef<Record<string, number>>({});
+  const lastHandledJumpRef = useRef<string | null>(null);
 
   const activeHolidaysCount = useMemo(
     () => state.holidays.filter((h) => !h.deletedAt).length,
@@ -67,9 +97,16 @@ export default function AttendanceScreen() {
     [markAttendance, selectedDateISO],
   );
 
+  const [minuteTick, setMinuteTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setMinuteTick((t) => t + 1), 60_000);
+    return () => clearInterval(id);
+  }, []);
+
   const schedule = useMemo(
-    () =>
-      buildDailySchedule({
+    () => {
+      void minuteTick;
+      return buildDailySchedule({
         targetDate: parseISODateLocal(selectedDateISO),
         todayDate: new Date(),
         slots: state.slots,
@@ -82,8 +119,10 @@ export default function AttendanceScreen() {
           division: state.profile?.division,
           batch: state.profile?.batch,
         },
-      }),
+      });
+    },
     [
+      minuteTick,
       selectedDateISO,
       state.slots,
       state.semesters,
@@ -101,10 +140,39 @@ export default function AttendanceScreen() {
     [state.attendanceRecords, selectedDateISO],
   );
 
+  const tabBarClearance = useFloatingTabBarClearance();
+
+  const targetPendingClassId = useMemo(() => {
+    if (!paramJump || schedule.holiday) return null;
+    const match = schedule.classes.find((cls) => {
+      const slotKey = cls.slotId ?? cls.id;
+      const status =
+        recordStatusMap.get(slotKey) ??
+        (cls.exceptionType === 'cancelled' ? 'CANCELLED' : 'NOT_MARKED');
+      return status === 'NOT_MARKED';
+    });
+    return match?.id ?? null;
+  }, [paramJump, schedule.classes, schedule.holiday, recordStatusMap]);
+
+  const scrollToPendingClass = useCallback(() => {
+    if (!paramJump || !targetPendingClassId) return;
+    if (lastHandledJumpRef.current === paramJump) return;
+    const cardY = cardTopYRef.current[targetPendingClassId];
+    if (cardY === undefined) return;
+    lastHandledJumpRef.current = paramJump;
+    const targetY = Math.max(0, listTopYRef.current + cardY - 12);
+    scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
+  }, [paramJump, targetPendingClassId]);
+
+  useEffect(() => {
+    scrollToPendingClass();
+  }, [scrollToPendingClass]);
+
   return (
     <ScrollView
+      ref={scrollViewRef}
       style={{ flex: 1, backgroundColor: p.background }}
-      contentContainerStyle={styles.container}>
+      contentContainerStyle={[styles.container, { paddingBottom: tabBarClearance }]}>
       {/* Date Switcher */}
       <Card style={styles.dateCard}>
         <Pressable
@@ -225,7 +293,12 @@ export default function AttendanceScreen() {
           onAction={() => router.push('/(tabs)/timetable')}
         />
       ) : (
-        <View style={{ gap: 10 }}>
+        <View
+          style={{ gap: 10 }}
+          onLayout={(e) => {
+            listTopYRef.current = e.nativeEvent.layout.y;
+            scrollToPendingClass();
+          }}>
           {schedule.holiday ? (
             <Card
               style={[
@@ -255,14 +328,22 @@ export default function AttendanceScreen() {
               (cls.exceptionType === 'cancelled' ? 'CANCELLED' : 'NOT_MARKED');
 
             return (
-              <ClassAttendanceCard
+              <View
                 key={cls.id}
-                item={cls}
-                currentStatus={currentStatus}
-                isHoliday={Boolean(schedule.holiday)}
-                onPressSubjectId={handlePressSubjectId}
-                onMarkItem={handleMarkClass}
-              />
+                onLayout={(e) => {
+                  cardTopYRef.current[cls.id] = e.nativeEvent.layout.y;
+                  if (cls.id === targetPendingClassId) {
+                    scrollToPendingClass();
+                  }
+                }}>
+                <ClassAttendanceCard
+                  item={cls}
+                  currentStatus={currentStatus}
+                  isHoliday={Boolean(schedule.holiday)}
+                  onPressSubjectId={handlePressSubjectId}
+                  onMarkItem={handleMarkClass}
+                />
+              </View>
             );
           })}
         </View>

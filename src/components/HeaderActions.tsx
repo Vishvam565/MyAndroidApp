@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useRouter } from "expo-router";
+import { usePathname, useRouter } from "expo-router";
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
@@ -10,6 +10,7 @@ import { useAttendanceNotifications } from "@/context/AttendanceContext";
 export function HeaderActions() {
   const palette = useAppPalette();
   const router = useRouter();
+  const pathname = usePathname();
   const { unreadNotificationCount } = useAttendanceNotifications();
 
   const badgeText =
@@ -21,7 +22,11 @@ export function HeaderActions() {
         accessibilityRole="button"
         accessibilityLabel="Open attendance PDF"
         hitSlop={8}
-        onPress={() => router.push("/pdf-report")}
+        onPress={() => {
+          if (pathname !== "/pdf-report") {
+            router.push("/pdf-report");
+          }
+        }}
         style={({ pressed }) => [
           styles.iconButton,
           {

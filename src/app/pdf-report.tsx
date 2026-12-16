@@ -6,6 +6,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   AttendancePdfPreviewModal,
@@ -13,14 +14,11 @@ import {
 } from '@/components/attend/AttendancePdfExportModal';
 import {
   ActionButton,
-  Badge,
   Card,
   Chip,
   EmptyState,
-  ProgressBar,
   SectionTitle,
 } from '@/components/attend/UiPrimitives';
-import { DEFAULT_ATTENDANCE_TARGET } from '@/constants/app';
 import { useAppPalette } from '@/constants/palette';
 import { useAttendanceData } from '@/context/AttendanceContext';
 import { shiftISODate } from '@/utils/date';
@@ -30,6 +28,7 @@ const ISO_DATE_INPUT_RE =
 
 export default function PdfReportScreen() {
   const p = useAppPalette();
+  const insets = useSafeAreaInsets();
   const {
     state,
     activeSemester,
@@ -117,12 +116,11 @@ export default function PdfReportScreen() {
   const pdfExport = useAttendancePdfExport({
     state,
     activeSemester,
+    todayISO,
     startDate: appliedStartDate,
     endDate: appliedEndDate,
   });
   const { report } = pdfExport;
-  const overall = report.attendance.overall;
-  const target = state.profile?.defaultTargetPercentage ?? DEFAULT_ATTENDANCE_TARGET;
 
   if (!isHydrated) {
     return (
@@ -156,7 +154,7 @@ export default function PdfReportScreen() {
     <>
       <ScrollView
         style={{ flex: 1, backgroundColor: p.background }}
-        contentContainerStyle={styles.container}
+        contentContainerStyle={[styles.container, { paddingBottom: Math.max(40, insets.bottom + 24) }]}
         keyboardShouldPersistTaps="handled"
       >
         <SectionTitle title="Report Period" />
@@ -225,49 +223,9 @@ export default function PdfReportScreen() {
             <Text style={[styles.warning, { color: p.danger }]}>{dateError}</Text>
           ) : (
             <Text style={[styles.caption, { color: p.textMuted }]}>
-              Included range: {report.reportPeriodLabel}
+              Included range: {report.reportPeriodLabel} · {report.sessions.length} class entry(s)
             </Text>
           )}
-        </Card>
-
-        <SectionTitle title="PDF Report Summary" />
-        <Card style={{ gap: 12 }}>
-          <View style={styles.summaryTop}>
-            <View>
-              <Text style={[styles.label, { color: p.textSecondary }]}>
-                {pdfExport.selectedSemesterLabel}
-              </Text>
-              <Text
-                style={[
-                  styles.bigPercent,
-                  {
-                    color: !overall.hasEligibleSessions
-                      ? p.text
-                      : overall.isOnTrack
-                        ? p.success
-                        : p.danger,
-                  },
-                ]}
-              >
-                {overall.hasEligibleSessions ? `${overall.percentage.toFixed(1)}%` : '—'}
-              </Text>
-            </View>
-            <Badge
-              label={`${overall.presentCount}/${overall.totalEligibleSessions} present`}
-              tone={overall.isOnTrack ? 'success' : 'danger'}
-            />
-          </View>
-          <ProgressBar value={overall.percentage} target={target} height={10} />
-          <View style={styles.miniGrid}>
-            <StatChip title="Present" value={String(overall.presentCount)} />
-            <StatChip title="Absent" value={String(overall.absentCount)} />
-            <StatChip title="Cancelled" value={String(overall.cancelledCount)} />
-            <StatChip title="Not Marked" value={String(overall.pendingCount)} />
-          </View>
-          <Text style={[styles.caption, { color: p.textSecondary }]}>
-            {report.attendance.subjects.length} subject(s) · {report.sessions.length} class entry(s) ·{' '}
-            {report.holidays.length} holiday(s)
-          </Text>
         </Card>
 
         <View style={styles.reportActionRow}>
@@ -316,28 +274,11 @@ export default function PdfReportScreen() {
   );
 }
 
-function StatChip({ title, value }: { title: string; value: string }) {
-  const p = useAppPalette();
-  return (
-    <View style={[styles.miniStat, { backgroundColor: p.cardMuted }]}>
-      <Text style={[styles.miniVal, { color: p.text }]}>{value}</Text>
-      <Text style={[styles.miniLabel, { color: p.textMuted }]}>{title}</Text>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   container: { padding: 16, gap: 13, paddingBottom: 40 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
-  summaryTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-  label: { fontSize: 13, fontWeight: '600' },
-  bigPercent: { fontSize: 30, fontWeight: '800', marginTop: 2 },
   caption: { fontSize: 11, lineHeight: 17 },
   warning: { fontSize: 12, fontWeight: '800' },
-  miniGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  miniStat: { flex: 1, minWidth: '20%', borderRadius: 10, paddingVertical: 9, paddingHorizontal: 5, alignItems: 'center' },
-  miniVal: { fontSize: 14, fontWeight: '800' },
-  miniLabel: { fontSize: 10, fontWeight: '600', marginTop: 3, textAlign: 'center' },
   reportActionRow: { flexDirection: 'row', gap: 8 },
   dateRow: { flexDirection: 'row', gap: 8 },
   dateField: { flex: 1, gap: 4 },

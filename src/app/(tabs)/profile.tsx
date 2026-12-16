@@ -16,6 +16,7 @@ import {
   View,
 } from "react-native";
 
+import { useFloatingTabBarClearance } from "@/components/FloatingTabBar";
 import { ConflictReviewSection } from "@/components/attend/ConflictReviewSection";
 import {
   ActionButton,
@@ -26,6 +27,7 @@ import {
 } from "@/components/attend/UiPrimitives";
 import { DEFAULT_ATTENDANCE_TARGET } from "@/constants/app";
 import { useAppPalette } from "@/constants/palette";
+import { isValidationSyncErrorMessage } from "@/services/syncEngine";
 import {
   useAttendanceActions,
   useAttendanceData,
@@ -298,11 +300,13 @@ export default function ProfileScreen() {
               ? "Sync failed"
               : "Local Only";
 
+  const tabBarClearance = useFloatingTabBarClearance();
+
   return (
     <ScrollView
       ref={scrollRef}
       style={{ flex: 1, backgroundColor: p.background }}
-      contentContainerStyle={styles.container}
+      contentContainerStyle={[styles.container, { paddingBottom: tabBarClearance }]}
     >
       {/* Student Profile Header */}
       <Card style={styles.profileCard}>
@@ -380,11 +384,20 @@ export default function ProfileScreen() {
               ) : null}
             </View>
             {syncStatus.lastError ? (
-              <Text
-                style={{ color: p.danger, fontSize: 12, fontWeight: "600" }}
-              >
-                {syncStatus.lastError}
-              </Text>
+              <View style={{ gap: 4 }}>
+                <Text
+                  style={{ color: p.danger, fontSize: 12, fontWeight: "600" }}
+                >
+                  {syncStatus.lastError}
+                </Text>
+                {isValidationSyncErrorMessage(syncStatus.lastError) ? (
+                  <Text style={{ color: p.textMuted, fontSize: 12 }}>
+                    A queued record failed cloud schema validation. Tap{" "}
+                    &quot;Repair &amp; Retry Failed Changes&quot; to normalize and
+                    re-upload it safely without losing local data.
+                  </Text>
+                ) : null}
+              </View>
             ) : null}
             {syncStatus.status === "auth-required" ? (
               <ActionButton
@@ -395,7 +408,11 @@ export default function ProfileScreen() {
             ) : null}
             {syncStatus.failedPermanentCount > 0 ? (
               <ActionButton
-                title="Retry Failed Changes"
+                title={
+                  isValidationSyncErrorMessage(syncStatus.lastError)
+                    ? "Repair & Retry Failed Changes"
+                    : "Retry Failed Changes"
+                }
                 icon="refresh-outline"
                 variant="secondary"
                 disabled={!syncStatus.isOnline}

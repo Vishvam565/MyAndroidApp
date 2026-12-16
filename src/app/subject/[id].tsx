@@ -42,7 +42,7 @@ export default function SubjectDetailScreen() {
   const isWideLayout = width >= 600;
   const p = useAppPalette();
   const router = useRouter();
-  const { state, activeSemester, todayISO } = useAttendanceData();
+  const { state, activeSemester, overallReport, todayISO } = useAttendanceData();
   const {
     updateSubjectTarget,
     updateSubjectDetails,
@@ -61,6 +61,11 @@ export default function SubjectDetailScreen() {
 
   const breakdown = useMemo(() => {
     if (!subject) return null;
+    const fromOverall = overallReport.subjects.find(
+      (s) => s.subjectId === subject.id,
+    );
+    if (fromOverall) return fromOverall;
+
     const sessions = buildEngineSessionsFromSchedule({
       attendanceRecords: state.attendanceRecords,
       slots: state.slots,
@@ -85,6 +90,7 @@ export default function SubjectDetailScreen() {
     });
   }, [
     subject,
+    overallReport.subjects,
     state.attendanceRecords,
     state.slots,
     state.subjects,

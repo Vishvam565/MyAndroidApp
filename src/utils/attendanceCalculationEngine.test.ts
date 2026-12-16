@@ -19,6 +19,7 @@ import {
   calculateSubjectAttendance,
   computeSemesterLookbackDays,
 } from '@/utils/attendanceCalculationEngine';
+import { buildDailyRecordStatusMap } from '@/utils/scheduleEngine';
 
 const STAMP = '2026-12-01T00:00:00.000Z';
 
@@ -329,5 +330,290 @@ describe('attendanceCalculationEngine core calculations & optimizations', () => 
     expect(subjBreakdown.overall.pendingCount).toBe(4);
     expect(subjBreakdown.theory.pendingCount).toBe(2);
     expect(subjBreakdown.practical.pendingCount).toBe(2);
+  });
+
+  it('excludes out-of-semester records, cancelled sessions, and other lab batches from subject breakdown', () => {
+    const outOfRangeAndMixed: AttendanceRecord[] = [
+      {
+        id: 'rec-before-sem',
+        semesterId: SEM.id,
+        subjectId: SUB_DBMS.id,
+        slotId: 'slot-dbms-th',
+        date: '2026-11-30',
+        status: 'ABSENT',
+        slotType: 'lecture',
+        markedAt: STAMP,
+        updatedAt: STAMP,
+      },
+      {
+        id: 'rec-th-present',
+        semesterId: SEM.id,
+        subjectId: SUB_DBMS.id,
+        slotId: 'slot-dbms-th',
+        date: '2026-12-07',
+        status: 'PRESENT',
+        slotType: 'lecture',
+        markedAt: STAMP,
+        updatedAt: STAMP,
+      },
+      {
+        id: 'rec-lab-p1-absent',
+        semesterId: SEM.id,
+        subjectId: SUB_DBMS.id,
+        slotId: 'slot-dbms-lab-p1',
+        date: '2026-12-07',
+        status: 'ABSENT',
+        slotType: 'lab',
+        markedAt: STAMP,
+        updatedAt: STAMP,
+      },
+      {
+        id: 'rec-lab-p2-other-batch',
+        semesterId: SEM.id,
+        subjectId: SUB_DBMS.id,
+        slotId: 'slot-dbms-lab-p2',
+        date: '2026-12-07',
+        status: 'PRESENT',
+        slotType: 'lab',
+        markedAt: STAMP,
+        updatedAt: STAMP,
+      },
+      {
+        id: 'rec-th-cancelled',
+        semesterId: SEM.id,
+        subjectId: SUB_DBMS.id,
+        slotId: 'slot-dbms-th',
+        date: '2026-12-14',
+        status: 'CANCELLED',
+        slotType: 'lecture',
+        markedAt: STAMP,
+        updatedAt: STAMP,
+      },
+    ];
+
+    const sessions = buildEngineSessionsFromSchedule({
+      attendanceRecords: outOfRangeAndMixed,
+      slots: SLOTS.filter((s) => s.subjectId === SUB_DBMS.id),
+      subjects: [SUB_DBMS],
+      semesters: [SEM],
+      holidays: [],
+      exceptions: [],
+      anchorDateISO: '2026-12-14',
+      lookbackDays: computeSemesterLookbackDays('2026-12-14', SEM.startDate),
+      semesterStartDate: SEM.startDate,
+      filters: { division: 'P', batch: 'P1' },
+    });
+
+    const report = calculateOverallAttendanceReport({
+      sessions,
+      subjects: [SUB_DBMS],
+    });
+
+    expect(report.subjects).toHaveLength(1);
+    const dbms = report.subjects[0];
+    // Theory: 1 Present (Dec 7), 1 Cancelled (Dec 14) -> 100%; Practical (P1 only): 1 Absent (Dec 7), 1 Not Marked (Dec 14) -> 0%; Overall: 1/2 = 50%
+    expect(dbms.theory.presentCount).toBe(1);
+    expect(dbms.theory.cancelledCount).toBe(1);
+    expect(dbms.theory.percentage).toBe(100);
+    expect(dbms.practical.absentCount).toBe(1);
+    expect(dbms.practical.pendingCount).toBe(1);
+    expect(dbms.practical.percentage).toBe(0);
+    expect(dbms.overall.presentCount).toBe(1);
+    expect(dbms.overall.totalEligibleSessions).toBe(2);
+    expect(dbms.overall.percentage).toBe(50);
+  });
+
+  it('reproduces and prevents Present-on-card vs Present=0-on-dashboard mismatch (25CAMJ207 Lab Batch 4P1, duplicate records, transitions)', () => {
+    const sem4: Semester = {
+      id: 'sem-4',
+      name: 'Semester 4',
+      startDate: '2026-12-14',
+      endDate: '2027-04-30',
+      isActive: true,
+      createdAt: STAMP,
+      updatedAt: STAMP,
+    };
+    const sub207: Subject = {
+      id: 'sub-25camj207',
+      semesterId: sem4.id,
+      code: '25CAMJ207',
+      name: 'Design Analysis and Algorithm',
+      color: '#285900',
+      targetPercentage: 75,
+      createdAt: STAMP,
+      updatedAt: STAMP,
+    };
+    const sub210: Subject = {
+      id: 'sub-25camj210',
+      semesterId: sem4.id,
+      code: '25CAMJ210',
+      name: 'Operating System',
+      color: '#1b6d2e',
+      targetPercentage: 75,
+      createdAt: STAMP,
+      updatedAt: STAMP,
+    };
+    const slot207Lab: TimetableSlot = {
+      id: 'slot-mxngms4i-t80mz',
+      semesterId: sem4.id,
+      subjectId: sub207.id,
+      dayOfWeek: 2, // Tuesday (2026-12-15)
+      startTime: '09:00',
+      endTime: '10:50',
+      room: 'Lab (AT-1)',
+      slotType: 'lab',
+      division: 'P',
+      batch: '4P1',
+      isVerified: true,
+      createdAt: STAMP,
+      updatedAt: STAMP,
+    };
+    const slot210Lab: TimetableSlot = {
+      id: 'slot-210-lab',
+      semesterId: sem4.id,
+      subjectId: sub210.id,
+      dayOfWeek: 2,
+      startTime: '11:00',
+      endTime: '12:50',
+      room: 'Lab (AT-2)',
+      slotType: 'lab',
+      division: 'P',
+      batch: '4P1',
+      isVerified: true,
+      createdAt: STAMP,
+      updatedAt: STAMP,
+    };
+    const slotOtherBatch: TimetableSlot = {
+      id: 'slot-207-lab-4p2',
+      semesterId: sem4.id,
+      subjectId: sub207.id,
+      dayOfWeek: 2,
+      startTime: '09:00',
+      endTime: '10:50',
+      room: 'Lab (AT-3)',
+      slotType: 'lab',
+      division: 'P',
+      batch: '4P2',
+      isVerified: true,
+      createdAt: STAMP,
+      updatedAt: STAMP,
+    };
+
+    // Simulate duplicate records for same (date, slotId) where rev 1 was NOT_MARKED and rev 2 is PRESENT,
+    // plus another class marked CANCELLED (No Class), plus another batch 4P2 PRESENT.
+    const records: AttendanceRecord[] = [
+      {
+        id: '2026-12-15__slot-mxngms4i-t80mz__old',
+        semesterId: sem4.id,
+        subjectId: sub207.id,
+        slotId: slot207Lab.id,
+        date: '2026-12-15',
+        status: 'NOT_MARKED',
+        slotType: 'lab',
+        revision: 1,
+        markedAt: '2026-12-15T09:00:00.000Z',
+        updatedAt: '2026-12-15T09:00:00.000Z',
+      },
+      {
+        id: '2026-12-15__slot-mxngms4i-t80mz__25CAMJ207',
+        semesterId: sem4.id,
+        subjectId: sub207.id,
+        slotId: slot207Lab.id,
+        date: '2026-12-15',
+        status: 'PRESENT',
+        slotType: 'lab',
+        revision: 2,
+        markedAt: '2026-12-15T09:05:00.000Z',
+        updatedAt: '2026-12-15T09:05:00.000Z',
+      },
+      {
+        id: '2026-12-15__slot-210-lab__25CAMJ210',
+        semesterId: sem4.id,
+        subjectId: sub210.id,
+        slotId: slot210Lab.id,
+        date: '2026-12-15',
+        status: 'CANCELLED',
+        slotType: 'lab',
+        revision: 1,
+        markedAt: '2026-12-15T11:00:00.000Z',
+        updatedAt: '2026-12-15T11:00:00.000Z',
+      },
+      {
+        id: '2026-12-15__slot-207-lab-4p2__25CAMJ207',
+        semesterId: sem4.id,
+        subjectId: sub207.id,
+        slotId: slotOtherBatch.id,
+        date: '2026-12-15',
+        status: 'PRESENT',
+        slotType: 'lab',
+        revision: 1,
+        markedAt: '2026-12-15T09:05:00.000Z',
+        updatedAt: '2026-12-15T09:05:00.000Z',
+      },
+    ];
+
+    const statusMap = buildDailyRecordStatusMap(records, '2026-12-15');
+    expect(statusMap.get(slot207Lab.id)).toBe('PRESENT');
+    expect(statusMap.get(slot210Lab.id)).toBe('CANCELLED');
+
+    const sessions = buildEngineSessionsFromSchedule({
+      attendanceRecords: records,
+      slots: [slot207Lab, slot210Lab, slotOtherBatch],
+      subjects: [sub207, sub210],
+      semesters: [sem4],
+      anchorDateISO: '2026-12-15',
+      lookbackDays: computeSemesterLookbackDays('2026-12-15', sem4.startDate),
+      semesterStartDate: sem4.startDate,
+      filters: { division: 'P', batch: '4P1' },
+    });
+
+    const report = calculateOverallAttendanceReport({
+      sessions,
+      subjects: [sub207, sub210],
+    });
+
+    // Dashboard and Subject Breakdown must reflect Present=1 (not 0, and not double-counted or counting 4P2)
+    expect(report.overall.presentCount).toBe(1);
+    expect(report.overall.absentCount).toBe(0);
+    expect(report.overall.cancelledCount).toBe(1);
+    expect(report.overall.pendingCount).toBe(0);
+    expect(report.overall.percentage).toBe(100);
+    expect(report.practical.presentCount).toBe(1);
+    expect(report.practical.percentage).toBe(100);
+
+    const b207 = report.subjects.find((s) => s.subjectId === sub207.id)!;
+    const b210 = report.subjects.find((s) => s.subjectId === sub210.id)!;
+    expect(b207.overall.presentCount).toBe(1);
+    expect(b207.practical.presentCount).toBe(1);
+    expect(b207.overall.percentage).toBe(100);
+    expect(b210.overall.cancelledCount).toBe(1);
+    expect(b210.overall.hasEligibleSessions).toBe(false);
+
+    // Changing Present -> Absent immediately flips Present=0, Absent=1, Percentage=0%
+    const flippedRecords = records.map((r) =>
+      r.id === '2026-12-15__slot-mxngms4i-t80mz__25CAMJ207'
+        ? { ...r, status: 'ABSENT' as const, revision: 3, updatedAt: '2026-12-15T09:10:00.000Z' }
+        : r,
+    );
+    const flippedReport = calculateOverallAttendanceReport({
+      sessions: buildEngineSessionsFromSchedule({
+        attendanceRecords: flippedRecords,
+        slots: [slot207Lab, slot210Lab, slotOtherBatch],
+        subjects: [sub207, sub210],
+        semesters: [sem4],
+        anchorDateISO: '2026-12-15',
+        lookbackDays: computeSemesterLookbackDays('2026-12-15', sem4.startDate),
+        semesterStartDate: sem4.startDate,
+        filters: { division: 'P', batch: '4P1' },
+      }),
+      subjects: [sub207, sub210],
+    });
+    expect(flippedReport.overall.presentCount).toBe(0);
+    expect(flippedReport.overall.absentCount).toBe(1);
+    expect(flippedReport.overall.percentage).toBe(0);
+    const flipped207 = flippedReport.subjects.find((s) => s.subjectId === sub207.id)!;
+    expect(flipped207.overall.presentCount).toBe(0);
+    expect(flipped207.overall.absentCount).toBe(1);
+    expect(flipped207.overall.percentage).toBe(0);
   });
 });

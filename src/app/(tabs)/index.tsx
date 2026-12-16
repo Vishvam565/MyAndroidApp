@@ -1,9 +1,10 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
-import React, { useCallback, useMemo } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
+import { useFloatingTabBarClearance } from "@/components/FloatingTabBar";
 import { ClassAttendanceCard } from "@/components/attend/ClassAttendanceCard";
 import {
   Badge,
@@ -47,7 +48,14 @@ export default function DashboardScreen() {
   const target =
     state.profile?.defaultTargetPercentage ?? DEFAULT_ATTENDANCE_TARGET;
 
+  const [minuteTick, setMinuteTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setMinuteTick((t) => t + 1), 60_000);
+    return () => clearInterval(id);
+  }, []);
+
   const todaySchedule = useMemo(() => {
+    void minuteTick;
     const currentNow = new Date();
     return buildDailySchedule({
       targetDate: parseISODateLocal(todayISO),
@@ -64,6 +72,7 @@ export default function DashboardScreen() {
       },
     });
   }, [
+    minuteTick,
     todayISO,
     state.slots,
     state.semesters,
@@ -103,13 +112,29 @@ export default function DashboardScreen() {
     [markAttendance, todayISO],
   );
 
+  const [pendingModalOpen, setPendingModalOpen] = useState(false);
+
+  const handlePressPending = useCallback(() => {
+    setPendingModalOpen(true);
+  }, []);
+
+  const pendingSessions = useMemo(() => {
+    return [...overallReport.pendingSessions].sort(
+      (a, b) =>
+        b.date.localeCompare(a.date) ||
+        (a.startTime ?? "").localeCompare(b.startTime ?? ""),
+    );
+  }, [overallReport.pendingSessions]);
+
   const { overall, theory, practical } = overallReport;
+  const tabBarClearance = useFloatingTabBarClearance();
 
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: p.background }}
-      contentContainerStyle={styles.container}
-    >
+    <>
+      <ScrollView
+        style={{ flex: 1, backgroundColor: p.background }}
+        contentContainerStyle={[styles.container, { paddingBottom: tabBarClearance }]}
+      >
       <View style={styles.greetingRow}>
         <View style={{ flex: 1 }}>
           <Text style={[styles.greetingSub, { color: p.textSecondary }]}>
@@ -284,6 +309,7 @@ export default function DashboardScreen() {
               label="Pending"
               value={String(overall.pendingCount)}
               color={p.heroText}
+              onPress={handlePressPending}
             />
           </View>
 
@@ -459,7 +485,230 @@ export default function DashboardScreen() {
         </View>
       )}
 
-    </ScrollView>
+      </ScrollView>
+
+      <Modal
+        visible={pendingModalOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setPendingModalOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View
+            style={[
+              styles.modalSheet,
+              { backgroundColor: p.background, borderColor: p.border },
+            ]}
+          >
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.modalTitle, { color: p.text }]}>
+                  Pending Classes ({pendingSessions.length})
+                </Text>
+                <Text style={[styles.modalSub, { color: p.textSecondary }]}>
+                  Unmarked classes waiting for attendance
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setPendingModalOpen(false)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Close pending classes"
+                style={[styles.modalCloseBtn, { backgroundColor: p.cardMuted }]}
+              >
+                <Ionicons name="close" size={18} color={p.text} />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              contentContainerStyle={styles.modalList}
+              showsVerticalScrollIndicator={false}
+            >
+              {pendingSessions.length === 0 ? (
+                <EmptyState
+                  icon="checkmark-done-circle-outline"
+                  title="No pending classes"
+                  message="All scheduled classes in this semester have been marked."
+                />
+              ) : (
+                pendingSessions.map((session) => {
+                  const slotKey =
+                    session.slotId ??
+                    (session.id?.startsWith("pending__")
+                      ? session.id.split("__").slice(2).join("__")
+                      : session.id ?? session.subjectId);
+                  const typeLabel =
+                    session.slotType === "lab"
+                      ? "Lab"
+                      : session.slotType === "tutorial"
+                        ? "Tut"
+                        : session.slotType === "activity"
+                          ? "Activity"
+                          : "Theory";
+
+                  return (
+                    <Card
+                      key={session.id ?? `${session.date}__${slotKey}`}
+                      style={styles.pendingCard}
+                    >
+                      <View style={styles.pendingCardTop}>
+                        <View style={{ flex: 1, gap: 2 }}>
+                          <View style={styles.pendingBadgeRow}>
+                            {session.subjectCode ? (
+                              <Text
+                                style={[
+                                  styles.pendingCode,
+                                  { color: p.primary },
+                                ]}
+                              >
+                                {session.subjectCode}
+                              </Text>
+                            ) : null}
+                            <Badge
+                              label={typeLabel}
+                              tone={
+                                session.slotType === "lab"
+                                  ? "primary"
+                                  : "neutral"
+                              }
+                            />
+                          </View>
+                          <Text
+                            style={[styles.pendingName, { color: p.text }]}
+                            numberOfLines={2}
+                          >
+                            {session.subjectName ?? "Scheduled Class"}
+                          </Text>
+                        </View>
+                        <Badge label="Pending" tone="warning" />
+                      </View>
+
+                      <Text
+                        style={[styles.pendingMeta, { color: p.textSecondary }]}
+                      >
+                        {formatDisplayDate(parseISODateLocal(session.date))}
+                        {session.startTime && session.endTime
+                          ? ` • ${session.startTime} – ${session.endTime}`
+                          : ""}
+                        {session.room ? ` • ${session.room}` : ""}
+                        {session.batch ? ` • Batch ${session.batch}` : ""}
+                      </Text>
+
+                      <View style={styles.pendingActionsRow}>
+                        <Pressable
+                          onPress={() =>
+                            markAttendance({
+                              dateISO: session.date,
+                              slotId: slotKey,
+                              subjectId: session.subjectId,
+                              status: "PRESENT",
+                              slotType: session.slotType,
+                              startTime: session.startTime,
+                              endTime: session.endTime,
+                              subjectCode: session.subjectCode,
+                              subjectName: session.subjectName,
+                            })
+                          }
+                          style={[
+                            styles.pendingActionBtn,
+                            {
+                              backgroundColor: p.successSoft,
+                              borderColor: p.success,
+                            },
+                          ]}
+                        >
+                          <Ionicons
+                            name="checkmark-circle"
+                            size={15}
+                            color={p.success}
+                          />
+                          <Text
+                            style={[
+                              styles.pendingActionText,
+                              { color: p.success },
+                            ]}
+                          >
+                            Present
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() =>
+                            markAttendance({
+                              dateISO: session.date,
+                              slotId: slotKey,
+                              subjectId: session.subjectId,
+                              status: "ABSENT",
+                              slotType: session.slotType,
+                              startTime: session.startTime,
+                              endTime: session.endTime,
+                              subjectCode: session.subjectCode,
+                              subjectName: session.subjectName,
+                            })
+                          }
+                          style={[
+                            styles.pendingActionBtn,
+                            {
+                              backgroundColor: p.dangerSoft,
+                              borderColor: p.danger,
+                            },
+                          ]}
+                        >
+                          <Ionicons
+                            name="close-circle"
+                            size={15}
+                            color={p.danger}
+                          />
+                          <Text
+                            style={[
+                              styles.pendingActionText,
+                              { color: p.danger },
+                            ]}
+                          >
+                            Absent
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() =>
+                            markAttendance({
+                              dateISO: session.date,
+                              slotId: slotKey,
+                              subjectId: session.subjectId,
+                              status: "CANCELLED",
+                              slotType: session.slotType,
+                              startTime: session.startTime,
+                              endTime: session.endTime,
+                              subjectCode: session.subjectCode,
+                              subjectName: session.subjectName,
+                            })
+                          }
+                          style={[
+                            styles.pendingActionBtn,
+                            {
+                              backgroundColor: p.warningSoft,
+                              borderColor: p.warning,
+                            },
+                          ]}
+                        >
+                          <Ionicons name="ban" size={15} color={p.warning} />
+                          <Text
+                            style={[
+                              styles.pendingActionText,
+                              { color: p.warning },
+                            ]}
+                          >
+                            No Class
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </Card>
+                  );
+                })
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+    </>
   );
 }
 
@@ -467,20 +716,36 @@ function StatPill({
   label,
   value,
   color,
+  onPress,
 }: {
   label: string;
   value: string;
   color: string;
+  onPress?: () => void;
 }) {
   const p = useAppPalette();
-  return (
-    <View style={styles.statPill}>
+  const content = (
+    <>
       <Text style={[styles.statVal, { color }]}>{value}</Text>
       <Text style={[styles.statLabel, { color: p.heroText, opacity: 0.76 }]}>
         {label}
       </Text>
-    </View>
+    </>
   );
+  if (onPress) {
+    return (
+      <Pressable
+        onPress={onPress}
+        hitSlop={6}
+        accessibilityRole="button"
+        accessibilityLabel={`${value} ${label}`}
+        style={styles.statPill}
+      >
+        {content}
+      </Pressable>
+    );
+  }
+  return <View style={styles.statPill}>{content}</View>;
 }
 
 const styles = StyleSheet.create({
@@ -546,4 +811,63 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   freeText: { fontSize: 12, fontWeight: "600" },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.45)",
+    justifyContent: "flex-end",
+  },
+  modalSheet: {
+    maxHeight: "82%",
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderWidth: 1,
+    borderBottomWidth: 0,
+    paddingTop: 16,
+    paddingHorizontal: 16,
+    paddingBottom: 24,
+    gap: 12,
+  },
+  modalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  modalTitle: { fontSize: 18, fontWeight: "800" },
+  modalSub: { fontSize: 12, marginTop: 2 },
+  modalCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  modalList: { gap: 10, paddingBottom: 16 },
+  pendingCard: { gap: 8, padding: 12 },
+  pendingCardTop: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  pendingBadgeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  pendingCode: { fontSize: 11, fontWeight: "800" },
+  pendingName: { fontSize: 14, fontWeight: "700" },
+  pendingMeta: { fontSize: 12, lineHeight: 16 },
+  pendingActionsRow: { flexDirection: "row", gap: 8, marginTop: 2 },
+  pendingActionBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+  },
+  pendingActionText: { fontSize: 12, fontWeight: "700" },
 });

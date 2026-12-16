@@ -7,7 +7,8 @@ import {
 } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
-import React, { useCallback, useEffect, useState } from "react";
+import * as Updates from "expo-updates";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -16,6 +17,7 @@ import {
   View,
 } from "react-native";
 
+import { firebaseConfig, runStartupSelfCheck } from "@/config";
 import { PALETTES } from "@/constants/palette";
 import { ThemeToggleButton } from "@/components/ThemeToggleButton";
 import { AnimatedSplashOverlay } from "@/components/AnimatedSplashOverlay";
@@ -45,6 +47,7 @@ function RootNavigator() {
   const segments = useSegments();
   const palette = PALETTES[resolvedTheme];
   const [introVisible, setIntroVisible] = useState(true);
+  const selfCheckRanRef = useRef(false);
 
   const handleIntroFinished = useCallback(() => {
     setIntroVisible(false);
@@ -53,6 +56,14 @@ function RootNavigator() {
   useEffect(() => {
     if (isHydrated) {
       void SplashScreen.hideAsync();
+      if (!selfCheckRanRef.current) {
+        selfCheckRanRef.current = true;
+        console.log("PROJECT:", firebaseConfig.projectId);
+        console.log("UPDATE ID:", Updates.updateId);
+        console.log("CHANNEL:", Updates.channel);
+        console.log("RUNTIME:", Updates.runtimeVersion);
+        void runStartupSelfCheck();
+      }
     }
   }, [isHydrated]);
 

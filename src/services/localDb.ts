@@ -1070,20 +1070,67 @@ export async function requeueFailedOutboxItems(
 ): Promise<void> {
   if (ownerUid === LOCAL_OWNER_UID) return;
   return enqueueSerializedWrite(async () => {
-    const existing = await loadOutboxStore(ownerUid);
+    const [existing, localState] = await Promise.all([
+      loadOutboxStore(ownerUid),
+      readStateRaw(ownerUid).catch(() => null),
+    ]);
+    const localAttByKey = new Map(
+      (localState?.attendanceRecords ?? []).map((r) => [
+        getAttendanceDedupKey(r.date, r.slotId),
+        r,
+      ]),
+    );
+
     await saveOutboxStore(
       ownerUid,
-      existing.map((item) =>
-        item.status === "failed_permanent" || item.status === "in_flight"
-          ? {
-              ...item,
-              status: "pending",
-              attempts: 0,
-              nextRetryAt: null,
-              lastError: null,
+      existing.map((item) => {
+        if (item.status !== "failed_permanent" && item.status !== "in_flight") {
+          return item;
+        }
+        let nextPayloadJson = item.payloadJson;
+        try {
+          const parsed = item.payloadJson
+            ? (JSON.parse(item.payloadJson) as Record<string, unknown>)
+            : {};
+          if (parsed && typeof parsed === "object") {
+            if (typeof parsed.deletedAt !== "string") {
+              delete parsed.deletedAt;
             }
-          : item,
-      ),
+            if (item.collection === "attendanceRecords") {
+              const localRec = localAttByKey.get(item.docId);
+              if (localRec) {
+                const merged: Record<string, unknown> = {
+                  ...parsed,
+                  ...localRec,
+                  revision: Math.max(
+                    typeof parsed.revision === "number" ? parsed.revision : 1,
+                    localRec.revision ?? 1,
+                    item.revision ?? 1,
+                  ),
+                };
+                if (typeof merged.deletedAt !== "string") {
+                  delete merged.deletedAt;
+                }
+                nextPayloadJson = JSON.stringify(merged);
+              } else {
+                nextPayloadJson = JSON.stringify(parsed);
+              }
+            } else {
+              nextPayloadJson = JSON.stringify(parsed);
+            }
+          }
+        } catch {
+          // Preserve existing payloadJson if unparseable; parseOutboxPayload will normalize it safely.
+        }
+        return {
+          ...item,
+          payloadJson: nextPayloadJson,
+          status: "pending",
+          attempts: 0,
+          nextRetryAt: null,
+          lastError: null,
+        };
+      }),
     );
   });
 }

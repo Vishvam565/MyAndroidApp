@@ -658,18 +658,36 @@ export function classifyFirestoreSyncError(error: unknown): {
     };
   }
 
+  if (code.includes('permission-denied')) {
+    return {
+      kind: 'permanent',
+      message:
+        'Cloud rejected write (permission-denied). Check your sign-in session and account permissions; local data remains safe.',
+    };
+  }
+
+  if (code.includes('invalid-argument')) {
+    const fieldHint =
+      typeof error === 'object' &&
+      error !== null &&
+      'field' in error &&
+      typeof (error as { field?: unknown }).field === 'string'
+        ? ` Field: ${(error as { field: string }).field}.`
+        : '';
+    return {
+      kind: 'permanent',
+      message: `Cloud rejected write (invalid-argument).${fieldHint} Local data remains safe.`,
+    };
+  }
+
   if (
-    code.includes('permission-denied') ||
-    code.includes('invalid-argument') ||
     code.includes('failed-precondition') ||
     code.includes('out-of-range') ||
     code.includes('data-loss')
   ) {
     return {
       kind: 'permanent',
-      message: code.includes('permission-denied')
-        ? 'Cloud rejected write (permission-denied). Check your sign-in session and account permissions; local data remains safe.'
-        : `Cloud rejected write (${code || 'validation'}). Local data remains safe.`,
+      message: `Cloud rejected write (${code || 'validation'}). Local data remains safe.`,
     };
   }
 
@@ -677,6 +695,17 @@ export function classifyFirestoreSyncError(error: unknown): {
     kind: 'transient',
     message: msg || 'Network unavailable. Changes remain queued locally.',
   };
+}
+
+export function isValidationSyncErrorMessage(message?: string | null): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('invalid-argument') ||
+    lower.includes('failed-precondition') ||
+    lower.includes('out-of-range') ||
+    lower.includes('validation')
+  );
 }
 
 export const MAX_OUTBOX_AUTO_ATTEMPTS = 8;

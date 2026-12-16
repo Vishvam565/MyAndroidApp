@@ -347,4 +347,73 @@ describe('localDb caching, corruption guard, and backup serialization', () => {
       }),
     ).toBe('/');
   });
+
+  it('safely repairs failed_permanent attendance outbox items on requeue without deleting local data', async () => {
+    const uid = 'uid-recover-test';
+    await clearOwnerLocalData(uid);
+    const ts = '2026-12-15T10:00:00.000Z';
+    await saveLocalState(uid, EMPTY_APP_STATE, {
+      ...EMPTY_APP_STATE,
+      attendanceRecords: [
+        {
+          id: 'att_2026-12-15_slot-mxngms4i-t80mz',
+          semesterId: 'sem-4',
+          subjectId: 'sub-1',
+          slotId: 'slot-mxngms4i-t80mz',
+          date: '2026-12-15',
+          status: 'PRESENT',
+          slotType: 'lecture',
+          markedAt: ts,
+          createdAt: ts,
+          updatedAt: ts,
+          revision: 2,
+          baseRevision: 1,
+          lastSyncedRev: 1,
+          syncStatus: 'pending',
+        },
+      ],
+    }, { queueOutbox: false });
+
+    await upsertOutboxFailures(
+      uid,
+      [
+        {
+          collection: 'attendanceRecords',
+          docId: '2026-12-15__slot-mxngms4i-t80mz',
+          operation: 'upsert',
+          payload: {
+            id: 'att_2026-12-15_slot-mxngms4i-t80mz',
+            semesterId: 'sem-4',
+            subjectId: 'sub-1',
+            slotId: 'slot-mxngms4i-t80mz',
+            date: '2026-12-15',
+            status: 'PRESENT',
+            deletedAt: null,
+            updatedAt: ts,
+            revision: 1,
+          },
+          clientUpdatedAt: ts,
+          revision: 1,
+        },
+      ],
+      {
+        errorMessage: 'Cloud rejected write (invalid-argument).',
+        permanent: true,
+        nextRetryAt: null,
+      },
+    );
+
+    await requeueFailedOutboxItems(uid);
+    const outbox = await loadOutboxItems(uid);
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]?.status).toBe('pending');
+    expect(outbox[0]?.lastError).toBeNull();
+    const repaired = JSON.parse(outbox[0]!.payloadJson ?? '{}') as Record<string, unknown>;
+    expect(repaired).not.toHaveProperty('deletedAt');
+    expect(repaired.revision).toBe(2);
+
+    const localAfter = await loadLocalState(uid);
+    expect(localAfter.attendanceRecords).toHaveLength(1);
+    await clearOwnerLocalData(uid);
+  });
 });

@@ -8,6 +8,7 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
   Easing,
   interpolateColor,
@@ -34,7 +35,7 @@ const TAB_ICONS: Record<
     inactive: "checkmark-circle-outline",
   },
   timetable: { active: "calendar", inactive: "calendar-outline" },
-  reports: { active: "bar-chart", inactive: "bar-chart-outline" },
+  subjects: { active: "bar-chart", inactive: "bar-chart-outline" },
   profile: { active: "person", inactive: "person-outline" },
 };
 
@@ -106,6 +107,8 @@ function FloatingTabItem({
 
   const iconColor = isFocused ? activeColor : inactiveColor;
 
+  const iconSize = itemSize <= 48 ? 20 : 22;
+
   return (
     <Pressable
       accessibilityRole="tab"
@@ -140,13 +143,56 @@ function FloatingTabItem({
         <Animated.View style={iconAnimatedStyle}>
           <Ionicons
             name={isFocused ? iconSet.active : iconSet.inactive}
-            size={19}
+            size={iconSize}
             color={iconColor}
           />
         </Animated.View>
       </Animated.View>
     </Pressable>
   );
+}
+
+export function computeFloatingTabBarMetrics(params: {
+  windowWidth: number;
+  tabCount: number;
+  insetBottom: number;
+  extraClearance?: number;
+}) {
+  const safeTabCount = Math.max(1, params.tabCount);
+  const maxAllowedWidth = Math.min(Math.max(260, params.windowWidth - 24), 380);
+  const horizontalPadding = params.windowWidth < 360 ? 6 : 8;
+  const itemGap = params.windowWidth < 360 ? 6 : 10;
+  const rawItemSize = Math.floor(
+    (maxAllowedWidth -
+      horizontalPadding * 2 -
+      (safeTabCount - 1) * itemGap) /
+      safeTabCount,
+  );
+  const itemSize = Math.max(46, Math.min(52, rawItemSize));
+  const capsuleHeight = itemSize + horizontalPadding * 2 + 2;
+  const bottomOffset = Math.max(params.insetBottom, 10) + 8;
+  const totalClearance =
+    bottomOffset + capsuleHeight + (params.extraClearance ?? 20);
+
+  return {
+    horizontalPadding,
+    itemGap,
+    itemSize,
+    capsuleHeight,
+    bottomOffset,
+    totalClearance,
+  };
+}
+
+export function useFloatingTabBarClearance(extraClearance = 20): number {
+  const { width } = useWindowDimensions();
+  const safeInsets = useSafeAreaInsets();
+  return computeFloatingTabBarMetrics({
+    windowWidth: width,
+    tabCount: 5,
+    insetBottom: safeInsets.bottom,
+    extraClearance,
+  }).totalClearance;
 }
 
 export function FloatingTabBar({
@@ -158,24 +204,18 @@ export function FloatingTabBar({
 }: FloatingTabBarProps) {
   const palette = useAppPalette();
   const { width: windowWidth } = useWindowDimensions();
+  const safeInsets = useSafeAreaInsets();
 
-  const tabCount = state.routes.length;
-  const maxAllowedWidth = Math.min(windowWidth - 28, 380);
-  const horizontalPadding = 8;
-  const rawItemSize = Math.floor(
-    (maxAllowedWidth - horizontalPadding * 2 - (tabCount - 1) * 10) / tabCount,
-  );
-  const itemSize = Math.max(46, Math.min(54, rawItemSize));
-  const itemGap = Math.max(
-    6,
-    Math.min(
-      12,
-      Math.floor(
-        (maxAllowedWidth - horizontalPadding * 2 - itemSize * tabCount) /
-          Math.max(1, tabCount - 1),
-      ),
-    ),
-  );
+  const {
+    horizontalPadding,
+    itemGap,
+    itemSize,
+    bottomOffset,
+  } = computeFloatingTabBarMetrics({
+    windowWidth,
+    tabCount: state.routes.length,
+    insetBottom: Math.max(insets?.bottom ?? 0, safeInsets.bottom),
+  });
 
   const activeIndex = useSharedValue(state.index);
 
@@ -189,8 +229,6 @@ export function FloatingTabBar({
       transform: [{ translateX }],
     };
   });
-
-  const bottomOffset = Math.max(insets?.bottom ?? 0, 12) + 8;
 
   return (
     <View

@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import React, { useEffect, useRef, useState } from "react";
+import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { Badge, Card } from "@/components/attend/UiPrimitives";
@@ -25,79 +25,34 @@ export const ClassAttendanceCard = React.memo(function ClassAttendanceCard({
   onPressSubjectId?: (subjectId: string) => void;
 }) {
   const p = useAppPalette();
-  const [optimisticStatus, setOptimisticStatus] =
-    useState<AttendanceStatus>(currentStatus);
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingStatusRef = useRef<AttendanceStatus | null>(null);
-  const itemRef = useRef(item);
-  const onMarkRef = useRef(onMark);
-  const onMarkItemRef = useRef(onMarkItem);
-  useEffect(() => {
-    itemRef.current = item;
-    onMarkRef.current = onMark;
-    onMarkItemRef.current = onMarkItem;
-  }, [item, onMark, onMarkItem]);
 
-  useEffect(() => {
-    if (pendingStatusRef.current === null) {
-      setOptimisticStatus(currentStatus);
+  const handleMarkStatus = (nextStatus: AttendanceStatus) => {
+    if (onMarkItem) {
+      onMarkItem(item, nextStatus);
+    } else {
+      onMark?.(nextStatus);
     }
-  }, [currentStatus]);
-
-  useEffect(() => {
-    return () => {
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
-        if (pendingStatusRef.current !== null) {
-          if (onMarkItemRef.current) {
-            onMarkItemRef.current(itemRef.current, pendingStatusRef.current);
-          } else {
-            onMarkRef.current?.(pendingStatusRef.current);
-          }
-          pendingStatusRef.current = null;
-        }
-      }
-    };
-  }, []);
-
-  const handleDebouncedMark = (nextStatus: AttendanceStatus) => {
-    setOptimisticStatus(nextStatus);
-    pendingStatusRef.current = nextStatus;
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current);
-    }
-    debounceTimerRef.current = setTimeout(() => {
-      debounceTimerRef.current = null;
-      const committed = pendingStatusRef.current;
-      pendingStatusRef.current = null;
-      if (committed !== null) {
-        if (onMarkItemRef.current) {
-          onMarkItemRef.current(itemRef.current, committed);
-        } else {
-          onMarkRef.current?.(committed);
-        }
-      }
-    }, 320);
   };
 
   const statusTone =
-    optimisticStatus === "PRESENT"
+    currentStatus === "PRESENT"
       ? "success"
-      : optimisticStatus === "ABSENT"
+      : currentStatus === "ABSENT"
         ? "danger"
-        : optimisticStatus === "CANCELLED"
+        : currentStatus === "CANCELLED"
           ? "warning"
           : item.status === "current"
             ? "primary"
-            : "neutral";
+            : item.status === "upcoming"
+              ? "neutral"
+              : "warning";
 
   const statusLabel =
-    optimisticStatus === "PRESENT"
+    currentStatus === "PRESENT"
       ? "Present"
-      : optimisticStatus === "ABSENT"
+      : currentStatus === "ABSENT"
         ? "Absent"
-        : optimisticStatus === "CANCELLED"
+        : currentStatus === "CANCELLED"
           ? isHoliday
             ? "NO CLASS"
             : "Cancelled"
@@ -107,7 +62,7 @@ export const ClassAttendanceCard = React.memo(function ClassAttendanceCard({
               ? item.minutesUntilStart !== undefined
                 ? `In ${item.minutesUntilStart}m`
                 : "Upcoming"
-              : "Unmarked";
+              : "Pending";
 
   return (
     <Card style={styles.card}>
@@ -176,36 +131,36 @@ export const ClassAttendanceCard = React.memo(function ClassAttendanceCard({
           <MarkButton
             label="Present"
             icon="checkmark-circle"
-            active={optimisticStatus === "PRESENT"}
+            active={currentStatus === "PRESENT"}
             activeColor={p.success}
             activeBg={p.successSoft}
             onPress={() =>
-              handleDebouncedMark(
-                optimisticStatus === "PRESENT" ? "NOT_MARKED" : "PRESENT",
+              handleMarkStatus(
+                currentStatus === "PRESENT" ? "NOT_MARKED" : "PRESENT",
               )
             }
           />
           <MarkButton
             label="Absent"
             icon="close-circle"
-            active={optimisticStatus === "ABSENT"}
+            active={currentStatus === "ABSENT"}
             activeColor={p.danger}
             activeBg={p.dangerSoft}
             onPress={() =>
-              handleDebouncedMark(
-                optimisticStatus === "ABSENT" ? "NOT_MARKED" : "ABSENT",
+              handleMarkStatus(
+                currentStatus === "ABSENT" ? "NOT_MARKED" : "ABSENT",
               )
             }
           />
           <MarkButton
             label="No Class"
             icon="ban"
-            active={optimisticStatus === "CANCELLED"}
+            active={currentStatus === "CANCELLED"}
             activeColor={p.warning}
             activeBg={p.warningSoft}
             onPress={() =>
-              handleDebouncedMark(
-                optimisticStatus === "CANCELLED" ? "NOT_MARKED" : "CANCELLED",
+              handleMarkStatus(
+                currentStatus === "CANCELLED" ? "NOT_MARKED" : "CANCELLED",
               )
             }
           />

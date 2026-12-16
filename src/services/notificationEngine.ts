@@ -223,7 +223,6 @@ const KNOWN_STATIC_ROUTES = new Set<string>([
   "/(tabs)/index",
   "/(tabs)/attendance",
   "/(tabs)/timetable",
-  "/(tabs)/reports",
   "/(tabs)/profile",
   "/timetable-import",
   "/auth",

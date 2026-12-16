@@ -2,10 +2,16 @@ import { deleteField, FieldValue, serverTimestamp } from 'firebase/firestore';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  CloudPayloadValidationError,
   computeDeltaCursorISO,
   normalizeCloudDocPayload,
   stripUndefinedFields,
+  validateNormalizedCloudPayload,
 } from '@/services/firestoreSyncService';
+import {
+  classifyFirestoreSyncError,
+  isValidationSyncErrorMessage,
+} from '@/services/syncEngine';
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
@@ -241,5 +247,116 @@ describe('firestoreSyncService payload normalization & delta cursor hardening', 
     expect(computeDeltaCursorISO('2026-12-14T10:05:00.000Z')).toBe(
       '2026-12-14T10:00:00.000Z',
     );
+  });
+
+  it('strips deleteField() and null deletedAt when forCleanSet is true so clean set() never fails with invalid-argument', () => {
+    const cleanFromSentinel = normalizeCloudDocPayload({
+      collection: 'attendanceRecords',
+      docId: '2026-12-15__slot-mxngms4i-t80mz',
+      userId: 'uid-1',
+      deviceId: 'dev-1',
+      forCleanSet: true,
+      rawPayload: {
+        id: 'att_1',
+        semesterId: 'sem-4',
+        subjectId: 'sub-1',
+        slotId: 'slot-mxngms4i-t80mz',
+        date: '2026-12-15',
+        status: 'PRESENT',
+        deletedAt: deleteField(),
+        updatedAt: '2026-12-15T10:00:00.000Z',
+      },
+    });
+    expect(cleanFromSentinel).not.toHaveProperty('deletedAt');
+    expect(() =>
+      validateNormalizedCloudPayload({
+        collection: 'attendanceRecords',
+        docId: '2026-12-15__slot-mxngms4i-t80mz',
+        userId: 'uid-1',
+        payload: cleanFromSentinel,
+        forCleanSet: true,
+      }),
+    ).not.toThrow();
+
+    const cleanFromNull = normalizeCloudDocPayload({
+      collection: 'attendanceRecords',
+      docId: '2026-12-15__slot-mxngms4i-t80mz',
+      userId: 'uid-1',
+      deviceId: 'dev-1',
+      forCleanSet: true,
+      rawPayload: {
+        id: 'att_1',
+        semesterId: 'sem-4',
+        subjectId: 'sub-1',
+        slotId: 'slot-mxngms4i-t80mz',
+        date: '2026-12-15',
+        status: 'PRESENT',
+        deletedAt: null,
+        updatedAt: '2026-12-15T10:00:00.000Z',
+      },
+    });
+    expect(cleanFromNull).not.toHaveProperty('deletedAt');
+  });
+
+  it('validates normalized payloads and rejects invalid required fields, NaN, undefined, and clean-set deleteField()', () => {
+    expect(() =>
+      validateNormalizedCloudPayload({
+        collection: 'attendanceRecords',
+        docId: '2026-12-15__slot-1',
+        userId: 'uid-1',
+        payload: {
+          ownerUid: 'uid-1',
+          deviceId: 'dev-1',
+          revision: 1,
+          baseRevision: 0,
+          date: '2026-12-15',
+          slotId: 'slot-1',
+          status: 'PRESENT',
+          createdAt: '2026-12-15T10:00:00.000Z',
+          updatedAt: '2026-12-15T10:00:00.000Z',
+          deletedAt: deleteField(),
+        },
+        forCleanSet: true,
+      }),
+    ).toThrow(CloudPayloadValidationError);
+
+    expect(() =>
+      validateNormalizedCloudPayload({
+        collection: 'attendanceRecords',
+        docId: '2026-12-15__slot-1',
+        userId: 'uid-1',
+        payload: {
+          ownerUid: 'uid-1',
+          deviceId: 'dev-1',
+          revision: Number.NaN,
+          baseRevision: 0,
+          date: '2026-12-15',
+          slotId: 'slot-1',
+          status: 'PRESENT',
+          createdAt: '2026-12-15T10:00:00.000Z',
+          updatedAt: '2026-12-15T10:00:00.000Z',
+        },
+        forCleanSet: true,
+      }),
+    ).toThrow(CloudPayloadValidationError);
+  });
+
+  it('classifies invalid-argument distinctly as permanent validation failure with field hint', () => {
+    const err = new CloudPayloadValidationError(
+      'attendanceRecords',
+      '2026-12-15__slot-1',
+      'deletedAt',
+      'deleteField() sentinel cannot be used in a clean set() write without merge',
+    );
+    const classified = classifyFirestoreSyncError(err);
+    expect(classified.kind).toBe('permanent');
+    expect(classified.message).toContain('invalid-argument');
+    expect(classified.message).toContain('deletedAt');
+    expect(isValidationSyncErrorMessage(classified.message)).toBe(true);
+    expect(
+      isValidationSyncErrorMessage(
+        'Cloud rejected write (permission-denied). Check your sign-in session.',
+      ),
+    ).toBe(false);
   });
 });

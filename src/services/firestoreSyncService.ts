@@ -2,6 +2,7 @@ import {
   collection,
   deleteField,
   doc,
+  FieldValue,
   getDoc,
   getDocs,
   onSnapshot,
@@ -74,6 +75,156 @@ export class SyncAuthRequiredError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'SyncAuthRequiredError';
+  }
+}
+
+export class CloudPayloadValidationError extends Error {
+  public readonly code = 'invalid-argument';
+  constructor(
+    public readonly collectionName: SyncCollectionName,
+    public readonly docId: string,
+    public readonly field: string,
+    public readonly reason: string,
+  ) {
+    super(`Invalid cloud payload for ${collectionName}/${docId} (${field}): ${reason}`);
+    this.name = 'CloudPayloadValidationError';
+  }
+}
+
+const DELETE_FIELD_SENTINEL = deleteField();
+
+function isDeleteFieldSentinel(value: unknown): boolean {
+  return value instanceof FieldValue && value.isEqual(DELETE_FIELD_SENTINEL);
+}
+
+function assertNoInvalidFirestoreValues(
+  value: unknown,
+  collectionName: SyncCollectionName,
+  docId: string,
+  path: string,
+  forCleanSet: boolean,
+): void {
+  if (value === undefined) {
+    throw new CloudPayloadValidationError(
+      collectionName,
+      docId,
+      path || 'payload',
+      'undefined values are not allowed in Firestore writes',
+    );
+  }
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    throw new CloudPayloadValidationError(
+      collectionName,
+      docId,
+      path || 'payload',
+      'non-finite number (NaN/Infinity) is not allowed in Firestore writes',
+    );
+  }
+  if (forCleanSet && isDeleteFieldSentinel(value)) {
+    throw new CloudPayloadValidationError(
+      collectionName,
+      docId,
+      path || 'payload',
+      'deleteField() sentinel cannot be used in a clean set() write without merge',
+    );
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      assertNoInvalidFirestoreValues(
+        value[i],
+        collectionName,
+        docId,
+        `${path}[${i}]`,
+        forCleanSet,
+      );
+    }
+    return;
+  }
+  if (value !== null && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return;
+    }
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      assertNoInvalidFirestoreValues(
+        v,
+        collectionName,
+        docId,
+        path ? `${path}.${k}` : k,
+        forCleanSet,
+      );
+    }
+  }
+}
+
+export function validateNormalizedCloudPayload(params: {
+  collection: SyncCollectionName;
+  docId: string;
+  userId: string;
+  payload: Record<string, unknown>;
+  forCleanSet?: boolean;
+}): void {
+  const { collection: col, docId, userId, payload, forCleanSet = true } = params;
+  assertNoInvalidFirestoreValues(payload, col, docId, '', forCleanSet);
+
+  if (payload.ownerUid !== userId) {
+    throw new CloudPayloadValidationError(col, docId, 'ownerUid', 'ownerUid must match authenticated user');
+  }
+  if (typeof payload.deviceId !== 'string' || payload.deviceId.trim().length === 0) {
+    throw new CloudPayloadValidationError(col, docId, 'deviceId', 'deviceId must be a non-empty string');
+  }
+  if (
+    typeof payload.revision !== 'number' ||
+    !Number.isInteger(payload.revision) ||
+    payload.revision < 1
+  ) {
+    throw new CloudPayloadValidationError(col, docId, 'revision', 'revision must be an integer >= 1');
+  }
+  if (typeof payload.updatedAt !== 'string' || !STRICT_APP_ISO_RE.test(payload.updatedAt)) {
+    throw new CloudPayloadValidationError(col, docId, 'updatedAt', 'updatedAt must be a strict UTC ISO timestamp');
+  }
+  if (
+    col !== 'settings' &&
+    (typeof payload.createdAt !== 'string' || !STRICT_APP_ISO_RE.test(payload.createdAt))
+  ) {
+    throw new CloudPayloadValidationError(col, docId, 'createdAt', 'createdAt must be a strict UTC ISO timestamp');
+  }
+  if (
+    payload.deletedAt !== undefined &&
+    !isDeleteFieldSentinel(payload.deletedAt) &&
+    (typeof payload.deletedAt !== 'string' || !STRICT_APP_ISO_RE.test(payload.deletedAt))
+  ) {
+    throw new CloudPayloadValidationError(col, docId, 'deletedAt', 'deletedAt must be a strict UTC ISO timestamp');
+  }
+
+  if (col === 'attendanceRecords') {
+    if (typeof payload.date !== 'string' || !STRICT_ISO_DATE_RE.test(payload.date)) {
+      throw new CloudPayloadValidationError(col, docId, 'date', 'date must be YYYY-MM-DD');
+    }
+    if (typeof payload.slotId !== 'string' || payload.slotId.trim().length === 0) {
+      throw new CloudPayloadValidationError(col, docId, 'slotId', 'slotId must be non-empty');
+    }
+    if (`${payload.date}__${payload.slotId}` !== docId) {
+      throw new CloudPayloadValidationError(
+        col,
+        docId,
+        'recordKey',
+        `document ID must match date__slotId (${payload.date}__${payload.slotId})`,
+      );
+    }
+    if (
+      typeof payload.status !== 'string' ||
+      !['PRESENT', 'ABSENT', 'CANCELLED', 'NOT_MARKED'].includes(payload.status)
+    ) {
+      throw new CloudPayloadValidationError(col, docId, 'status', 'invalid attendance status');
+    }
+    if (
+      typeof payload.baseRevision !== 'number' ||
+      !Number.isInteger(payload.baseRevision) ||
+      payload.baseRevision < 0
+    ) {
+      throw new CloudPayloadValidationError(col, docId, 'baseRevision', 'baseRevision must be an integer >= 0');
+    }
   }
 }
 
@@ -491,6 +642,7 @@ export function normalizeCloudDocPayload(params: {
       ? toStrictIsoTimestamp(sanitized.deletedAt, updatedAt)
       : undefined;
   const isDeletedDoc = Boolean(deletedIso);
+  delete sanitized.deletedAt;
 
   if (col === 'semesters') {
     sanitized.name = clampString(sanitized.name, 120, isDeletedDoc ? '' : 'Semester');
@@ -647,7 +799,7 @@ function parseOutboxPayload(
   deviceId: string,
   userId: string,
   cloudMeta?: CloudDocMeta,
-  forCleanSet = false,
+  forCleanSet = true,
 ): Record<string, unknown> {
   const now = item.clientUpdatedAt || new Date().toISOString();
   let parsed: Record<string, unknown> = {};
@@ -781,6 +933,14 @@ async function commitAttendanceWithTransaction(params: {
     txnPayload.revision = effectiveRev;
     txnPayload.baseRevision = effectiveRev;
 
+    validateNormalizedCloudPayload({
+      collection: 'attendanceRecords',
+      docId: params.recordKey,
+      userId: params.userId,
+      payload: txnPayload,
+      forCleanSet: true,
+    });
+
     txn.set(ref, txnPayload);
   });
 
@@ -904,6 +1064,13 @@ async function commitDocChunkWithIsolation(params: {
   try {
     const batch = writeBatch(db);
     for (const entry of entries) {
+      validateNormalizedCloudPayload({
+        collection: entry.collection,
+        docId: entry.docId,
+        userId,
+        payload: entry.data,
+        forCleanSet: true,
+      });
       const ref = resolveDocRef(db, userId, entry.collection, entry.docId);
       batch.set(ref, entry.data);
     }
@@ -941,6 +1108,13 @@ async function commitDocChunkWithIsolation(params: {
       for (const entry of entries) {
         const ref = resolveDocRef(db, userId, entry.collection, entry.docId);
         try {
+          validateNormalizedCloudPayload({
+            collection: entry.collection,
+            docId: entry.docId,
+            userId,
+            payload: entry.data,
+            forCleanSet: true,
+          });
           await setDoc(ref, entry.data);
           lastLocalCloudWriteAtMs = Date.now();
           pushedCount += 1;
@@ -1518,10 +1692,9 @@ async function pushDirtyReconciledItems(
       revision: rev,
       baseRevision: rev,
       syncStatus: 'synced',
-      deletedAt:
-        typeof sanitized.deletedAt === 'string'
-          ? sanitized.deletedAt
-          : deleteField(),
+      ...(typeof sanitized.deletedAt === 'string'
+        ? { deletedAt: sanitized.deletedAt }
+        : {}),
     };
 
     try {
@@ -1882,7 +2055,9 @@ export async function syncResolvedConflictRecord(
     revision: rev,
     baseRevision: rev,
     syncStatus: 'synced',
-    deletedAt: resolved.deletedAt ?? null,
+    ...(typeof resolved.deletedAt === 'string'
+      ? { deletedAt: resolved.deletedAt }
+      : {}),
   };
 
   try {

@@ -15,6 +15,7 @@ function readEnv(value: string | undefined): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+// Single source of truth for Firebase options (identical across Expo Go and EAS APKs).
 export const firebaseConfig: FirebaseOptions = {
   apiKey: readEnv(process.env.EXPO_PUBLIC_FIREBASE_API_KEY),
   authDomain: readEnv(process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN),

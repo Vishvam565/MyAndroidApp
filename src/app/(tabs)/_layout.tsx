@@ -73,9 +73,9 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
-        name="reports"
+        name="subjects"
         options={{
-          title: "Reports",
+          title: "Subjects",
           tabBarIcon: ({ color, size }) => (
             <TabIcon name="bar-chart-outline" size={size} color={color} />
           ),
