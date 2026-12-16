@@ -133,24 +133,29 @@ export function buildAttendanceReport(
   const semesterIds = new Set(semesters.map((semester) => semester.id));
   const semesterNameById = new Map(semesters.map((semester) => [semester.id, semester.name]));
 
-  const subjects = state.subjects.filter(
-    (subject) => semesterIds.has(subject.semesterId) && !subject.deletedAt,
-  );
-  const subjectMap = new Map(subjects.map((s) => [s.id, s]));
-  const subjectIds = new Set(subjects.map((subject) => subject.id));
-
   const slots = state.slots.filter(
     (slot) => semesterIds.has(slot.semesterId) && !slot.deletedAt && slot.isVerified !== false,
   );
   const slotsById = new Map(slots.map((slot) => [slot.id, slot]));
+  const slotIds = new Set(slots.map((slot) => slot.id));
 
   const records = state.attendanceRecords.filter(
     (record) =>
-      semesterIds.has(record.semesterId) &&
-      subjectIds.has(record.subjectId) &&
-      !record.deletedAt,
+      !record.deletedAt &&
+      (semesterIds.has(record.semesterId) || slotIds.has(record.slotId)),
   );
   const recordsById = new Map(records.map((record) => [record.id, record]));
+
+  const referencedSubjectIds = new Set<string>();
+  for (const slot of slots) referencedSubjectIds.add(slot.subjectId);
+  for (const record of records) referencedSubjectIds.add(record.subjectId);
+
+  const subjects = state.subjects.filter(
+    (subject) =>
+      !subject.deletedAt &&
+      (semesterIds.has(subject.semesterId) || referencedSubjectIds.has(subject.id)),
+  );
+  const subjectMap = new Map(subjects.map((s) => [s.id, s]));
 
   const activeHolidays: AcademicHoliday[] = state.holidays.filter(
     (holiday) => !holiday.deletedAt && (!holiday.semesterId || semesterIds.has(holiday.semesterId)),
@@ -171,10 +176,15 @@ export function buildAttendanceReport(
           : semester.endDate
         : filters.endDate || semester.endDate || undefined;
     const semesterSlots = slots.filter((slot) => slot.semesterId === semester.id);
-    const semesterSubjects = subjects.filter((subject) => subject.semesterId === semester.id);
+    const semesterSlotIds = new Set(semesterSlots.map((slot) => slot.id));
+    const semesterSubjects = subjects.filter(
+      (subject) =>
+        subject.semesterId === semester.id ||
+        semesterSlots.some((slot) => slot.subjectId === subject.id),
+    );
     const semesterRecords = records.filter(
       (record) =>
-        record.semesterId === semester.id &&
+        (record.semesterId === semester.id || semesterSlotIds.has(record.slotId)) &&
         record.date >= effectiveStart &&
         (!effectiveEnd || record.date <= effectiveEnd),
     );
@@ -301,7 +311,11 @@ export function buildAttendanceReport(
   const defaultThreshold = state.profile?.defaultTargetPercentage ?? 75;
   const warnings = buildAttendanceWarnings(attendance, defaultThreshold);
   const subjectNoticeSummaries: AttendanceReportSubjectWarningSummary[] = attendance.subjects
-    .filter((sub) => !sub.overall.hasEligibleSessions || sub.overall.pendingCount > 0)
+    .filter(
+      (sub) =>
+        sub.overall.pendingCount > 0 ||
+        (!sub.overall.hasEligibleSessions && sub.overall.cancelledCount === 0),
+    )
     .map((sub) => ({
       subjectId: sub.subjectId,
       subjectCode: sub.subjectCode,

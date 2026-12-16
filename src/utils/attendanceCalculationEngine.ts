@@ -73,6 +73,22 @@ export interface OverallAttendanceReport {
   pendingSessions: AttendanceEngineSession[];
 }
 
+export function normalizeAttendanceStatus(status: unknown): AttendanceStatus {
+  if (typeof status !== "string") return "NOT_MARKED";
+  const upper = status.trim().toUpperCase();
+  if (upper === "PRESENT") return "PRESENT";
+  if (upper === "ABSENT") return "ABSENT";
+  if (
+    upper === "CANCELLED" ||
+    upper === "CANCELED" ||
+    upper === "NO_CLASS" ||
+    upper === "NO CLASS"
+  ) {
+    return "CANCELLED";
+  }
+  return "NOT_MARKED";
+}
+
 export function isPracticalSession(
   session: Pick<AttendanceEngineSession, "slotType">,
 ): boolean {
@@ -161,7 +177,7 @@ export function calculateAttendanceMetrics(
   let pendingCount = 0;
 
   for (const session of filtered) {
-    switch (session.status) {
+    switch (normalizeAttendanceStatus(session.status)) {
       case "PRESENT":
         presentCount += 1;
         break;
@@ -395,7 +411,7 @@ export function buildEngineSessionsFromSchedule(params: {
       subjectCode: rec.subjectCode ?? subject?.code,
       subjectName: rec.subjectName ?? subject?.name,
       date: rec.date,
-      status: recordHoliday ? "CANCELLED" : rec.status,
+      status: recordHoliday ? "CANCELLED" : normalizeAttendanceStatus(rec.status),
       slotType: normalizeSlotType(rec.slotType ?? slot?.slotType),
       targetPercentage: subject?.targetPercentage,
     });
