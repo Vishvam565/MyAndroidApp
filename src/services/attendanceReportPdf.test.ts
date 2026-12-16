@@ -508,4 +508,154 @@ describe('AttendanceOS report data and PDF HTML', () => {
     expect(implicitReport.attendance.subjects.length).toBe(2);
     expect(implicitReport.attendance.overall.presentCount).toBe(2);
   });
+
+  it('displays 13 Cancelled sessions with real subject names (never Scheduled Session / Not Marked) even when subject/record semesterIds differ', () => {
+    const sem4: Semester = {
+      id: 'sem-4',
+      name: 'Semester 4',
+      startDate: '2026-12-14',
+      endDate: '2027-04-30',
+      isActive: true,
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+    const subOpen = makeSubject('sub-open', 'sem-legacy', 'OPEN ELECTIVE');
+    subOpen.code = 'OPEN E';
+    const sub207 = makeSubject('sub-207', 'sem-legacy', 'Design Analysis and Algorithm');
+    sub207.code = '25CAMJ207';
+
+    // 13 scheduled sessions across 2026-12-14 (Mon: 4), 2026-12-15 (Tue: 4), 2026-12-16 (Wed: 5)
+    const slots = [
+      // Monday (4)
+      { id: 'slot-m1', semesterId: 'sem-4', subjectId: sub207.id, dayOfWeek: 1 as const, startTime: '09:00', endTime: '10:50', room: 'Lab (AT-0)', division: 'P', batch: '4P1', slotType: 'lab' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 'slot-m2', semesterId: 'sem-4', subjectId: subOpen.id, dayOfWeek: 1 as const, startTime: '11:00', endTime: '12:50', room: 'Lab (AF-6)', division: 'P', batch: '4P1', slotType: 'lab' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 'slot-m3', semesterId: 'sem-4', subjectId: subOpen.id, dayOfWeek: 1 as const, startTime: '13:20', endTime: '14:15', division: 'P', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 'slot-m4', semesterId: 'sem-4', subjectId: sub207.id, dayOfWeek: 1 as const, startTime: '14:15', endTime: '15:00', division: 'P', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      // Tuesday (4)
+      { id: 'slot-t1', semesterId: 'sem-4', subjectId: sub207.id, dayOfWeek: 2 as const, startTime: '09:00', endTime: '10:50', room: 'Lab (AT-1)', division: 'P', batch: '4P1', slotType: 'lab' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 'slot-t2', semesterId: 'sem-4', subjectId: subOpen.id, dayOfWeek: 2 as const, startTime: '11:00', endTime: '12:50', room: 'Lab (AT-3)', division: 'P', batch: '4P1', slotType: 'lab' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 'slot-t3', semesterId: 'sem-4', subjectId: subOpen.id, dayOfWeek: 2 as const, startTime: '13:20', endTime: '14:15', division: 'P', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 'slot-t4', semesterId: 'sem-4', subjectId: sub207.id, dayOfWeek: 2 as const, startTime: '14:15', endTime: '15:00', division: 'P', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      // Wednesday (5)
+      { id: 'slot-w1', semesterId: 'sem-4', subjectId: subOpen.id, dayOfWeek: 3 as const, startTime: '09:00', endTime: '10:00', division: 'P', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 'slot-w2', semesterId: 'sem-4', subjectId: sub207.id, dayOfWeek: 3 as const, startTime: '10:00', endTime: '10:50', division: 'P', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 'slot-w3', semesterId: 'sem-4', subjectId: subOpen.id, dayOfWeek: 3 as const, startTime: '11:00', endTime: '12:00', division: 'P', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 'slot-w4', semesterId: 'sem-4', subjectId: sub207.id, dayOfWeek: 3 as const, startTime: '12:00', endTime: '12:50', division: 'P', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 'slot-w5', semesterId: 'sem-4', subjectId: subOpen.id, dayOfWeek: 3 as const, startTime: '13:20', endTime: '15:00', room: 'Lab (AT-10)', division: 'P', batch: '4P1', slotType: 'lab' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+    ];
+
+    const dateBySlot = (id: string) =>
+      id.startsWith('slot-m') ? '2026-12-14' : id.startsWith('slot-t') ? '2026-12-15' : '2026-12-16';
+
+    const records = slots.map((slot, idx) => ({
+      id: `${dateBySlot(slot.id)}__${slot.id}`,
+      // Deliberately simulate stale record semesterId while slot belongs to sem-4,
+      // plus legacy 'NO_CLASS' / 'cancelled' status representations on two records.
+      semesterId: idx % 2 === 0 ? 'sem-4' : 'sem-legacy',
+      subjectId: slot.subjectId,
+      slotId: slot.id,
+      date: dateBySlot(slot.id),
+      status: (idx === 0 ? 'NO_CLASS' : idx === 1 ? 'cancelled' : 'CANCELLED') as AttendanceRecord['status'],
+      slotType: slot.slotType,
+      markedAt: stamp,
+      updatedAt: stamp,
+    }));
+
+    const state = makeState({
+      profile: {
+        id: 'profile',
+        studentName: 'Vishvam Modi',
+        collegeName: '',
+        department: 'CE',
+        semester: 'Semester 4',
+        division: 'P',
+        batch: '4P1',
+        academicYear: '2026-27',
+        defaultTargetPercentage: 55,
+        onboardingCompleted: true,
+        createdAt: stamp,
+        updatedAt: stamp,
+      },
+      semesters: [sem4],
+      subjects: [subOpen, sub207],
+      slots,
+      attendanceRecords: records,
+    });
+
+    const report = buildAttendanceReport(
+      state,
+      { ...DEFAULT_REPORT_FILTERS, semesterId: 'sem-4', startDate: '2026-12-14', endDate: '2026-12-16' },
+      { todayISO: '2026-12-16', generatedAt: new Date(stamp) },
+    );
+
+    expect(report.totalScheduledClasses).toBe(13);
+    expect(report.attendance.overall.presentCount).toBe(0);
+    expect(report.attendance.overall.absentCount).toBe(0);
+    expect(report.attendance.overall.cancelledCount).toBe(13);
+    expect(report.attendance.overall.pendingCount).toBe(0);
+    expect(report.attendance.overall.totalEligibleSessions).toBe(0);
+    expect(report.attendance.overall.hasEligibleSessions).toBe(false);
+    expect(report.subjectNoticeSummaries).toHaveLength(0);
+    expect(report.cancelledEntries).toHaveLength(13);
+    expect(report.sessions.every((s) => s.status === 'CANCELLED')).toBe(true);
+    expect(report.sessions.some((s) => s.subjectName === 'Scheduled Session')).toBe(false);
+
+    const html = buildAttendanceReportHtml(report);
+    expect(html).not.toContain('Scheduled Session');
+    expect(html).not.toContain('<span class="status-pill st-muted">Not Marked</span>');
+    expect(html).toContain('OPEN ELECTIVE');
+    expect(html).toContain('Design Analysis and Algorithm');
+    expect(html).toContain('Cancelled');
+    expect(html).toContain('No Conducted Data');
+  });
+
+  it('handles mixed Present/Absent/Cancelled/Not Marked statuses accurately in PDF reports', () => {
+    const sem4 = makeSemester('sem-4', 'Semester 4', '2026');
+    sem4.startDate = '2026-12-14';
+    sem4.endDate = '2027-04-30';
+    const sub = makeSubject('sub-1', 'sem-4', 'Operating Systems');
+    sub.code = '25CAMJ210';
+
+    const slots = [
+      { id: 's1', semesterId: 'sem-4', subjectId: sub.id, dayOfWeek: 1 as const, startTime: '09:00', endTime: '10:00', division: 'A', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 's2', semesterId: 'sem-4', subjectId: sub.id, dayOfWeek: 1 as const, startTime: '10:00', endTime: '11:00', division: 'A', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 's3', semesterId: 'sem-4', subjectId: sub.id, dayOfWeek: 1 as const, startTime: '11:00', endTime: '12:00', division: 'A', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 's4', semesterId: 'sem-4', subjectId: sub.id, dayOfWeek: 1 as const, startTime: '12:00', endTime: '13:00', division: 'A', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 's5', semesterId: 'sem-4', subjectId: sub.id, dayOfWeek: 2 as const, startTime: '09:00', endTime: '10:00', division: 'A', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 's6', semesterId: 'sem-4', subjectId: sub.id, dayOfWeek: 2 as const, startTime: '10:00', endTime: '11:00', division: 'A', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 's7', semesterId: 'sem-4', subjectId: sub.id, dayOfWeek: 2 as const, startTime: '11:00', endTime: '12:00', division: 'A', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+      { id: 's8', semesterId: 'sem-4', subjectId: sub.id, dayOfWeek: 2 as const, startTime: '12:00', endTime: '13:00', division: 'A', slotType: 'lecture' as const, isVerified: true, createdAt: stamp, updatedAt: stamp },
+    ];
+
+    const records: AttendanceRecord[] = [
+      { id: 'r1', semesterId: 'sem-4', subjectId: sub.id, slotId: 's1', date: '2026-12-14', status: 'PRESENT', slotType: 'lecture', markedAt: stamp, updatedAt: stamp },
+      { id: 'r2', semesterId: 'sem-4', subjectId: sub.id, slotId: 's2', date: '2026-12-14', status: 'PRESENT', slotType: 'lecture', markedAt: stamp, updatedAt: stamp },
+      { id: 'r3', semesterId: 'sem-4', subjectId: sub.id, slotId: 's3', date: '2026-12-14', status: 'ABSENT', slotType: 'lecture', markedAt: stamp, updatedAt: stamp },
+      { id: 'r4', semesterId: 'sem-4', subjectId: sub.id, dayOfWeek: undefined, slotId: 's4', date: '2026-12-14', status: 'CANCELLED', slotType: 'lecture', markedAt: stamp, updatedAt: stamp } as AttendanceRecord,
+      { id: 'r5', semesterId: 'sem-4', subjectId: sub.id, slotId: 's5', date: '2026-12-15', status: 'CANCELLED', slotType: 'lecture', markedAt: stamp, updatedAt: stamp },
+      { id: 'r6', semesterId: 'sem-4', subjectId: sub.id, slotId: 's6', date: '2026-12-15', status: 'CANCELLED', slotType: 'lecture', markedAt: stamp, updatedAt: stamp },
+      // s7 and s8 on 2026-12-15 have no record => genuinely Not Marked (2)
+    ];
+
+    const state = makeState({
+      semesters: [sem4],
+      subjects: [sub],
+      slots,
+      attendanceRecords: records,
+    });
+
+    const report = buildAttendanceReport(
+      state,
+      { ...DEFAULT_REPORT_FILTERS, semesterId: 'sem-4', startDate: '2026-12-14', endDate: '2026-12-15' },
+      { todayISO: '2026-12-15', generatedAt: new Date(stamp) },
+    );
+
+    expect(report.attendance.overall.presentCount).toBe(2);
+    expect(report.attendance.overall.absentCount).toBe(1);
+    expect(report.attendance.overall.cancelledCount).toBe(3);
+    expect(report.attendance.overall.pendingCount).toBe(2);
+    expect(report.attendance.overall.totalEligibleSessions).toBe(3);
+    expect(report.attendance.overall.percentage).toBe(66.67);
+    expect(report.subjectNoticeSummaries[0]?.unmarkedCount).toBe(2);
+  });
 });

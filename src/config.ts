@@ -90,9 +90,9 @@ export async function runStartupSelfCheck(): Promise<BackendSelfCheckReport> {
     authInitialized: Boolean(auth),
     firestoreInitialized: Boolean(db),
     appVersion: Constants.expoConfig?.version ?? 'unknown',
-    runtimeVersion: Updates.runtimeVersion ?? 'expo-go',
-    updateId: Updates.updateId ?? 'embedded',
-    channel: Updates.channel ?? 'dev',
+    runtimeVersion: Updates.runtimeVersion || 'expo-go',
+    updateId: Updates.updateId || 'embedded',
+    channel: Updates.channel || 'dev',
     isOnline,
     firestoreReadPing,
   };

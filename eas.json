@@ -24,8 +24,7 @@
       "distribution": "internal",
       "android": {
         "buildType": "apk"
-      },
-      "channel": "production-apk"
+      }
     },
     "production": {
       "autoIncrement": true,
