@@ -17,6 +17,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "softwareKeyboardLayoutMode": "resize",
+      "allowBackup": false,
       "package": "com.vishvam_modiiiiii.attendanceos"
     },
     "web": {

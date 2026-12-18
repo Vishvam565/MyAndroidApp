@@ -25,7 +25,7 @@ export interface AuthUserSummary {
 }
 
 function toAuthSummary(user: User | null): AuthUserSummary | null {
-  if (!user) return null;
+  if (!user || user.isAnonymous) return null;
   return {
     uid: user.uid,
     email: user.email,
@@ -43,6 +43,30 @@ export function subscribeToAuthState(
   return onAuthStateChanged(auth, (user) => {
     onChange(toAuthSummary(user));
   });
+}
+
+let autoSessionPromise: Promise<AuthUserSummary | null> | null = null;
+
+/**
+ * Restores any persisted Firebase email/password session on app launch.
+ * Local-only users remain unauthenticated so their data stays strictly on the phone.
+ */
+export async function ensureAutoFirebaseSession(): Promise<AuthUserSummary | null> {
+  if (autoSessionPromise) return autoSessionPromise;
+  autoSessionPromise = (async () => {
+    const auth = getFirebaseAuth();
+    if (!auth) return null;
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
+    if (auth.currentUser && !auth.currentUser.isAnonymous) {
+      return toAuthSummary(auth.currentUser);
+    }
+    return null;
+  })().finally(() => {
+    autoSessionPromise = null;
+  });
+  return autoSessionPromise;
 }
 
 export async function signInWithEmail(email: string, password: string): Promise<AuthUserSummary> {

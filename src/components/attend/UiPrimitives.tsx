@@ -109,6 +109,8 @@ export function ActionButton({
   variant = "primary",
   icon,
   disabled = false,
+  numberOfLines = 2,
+  adjustsFontSizeToFit = false,
   style,
   textStyle,
 }: {
@@ -117,6 +119,8 @@ export function ActionButton({
   variant?: "primary" | "secondary" | "outline" | "danger";
   icon?: keyof typeof Ionicons.glyphMap;
   disabled?: boolean;
+  numberOfLines?: number;
+  adjustsFontSizeToFit?: boolean;
   style?: StyleProp<ViewStyle>;
   textStyle?: StyleProp<TextStyle>;
 }) {
@@ -174,7 +178,13 @@ export function ActionButton({
         />
       ) : null}
       {icon ? <Ionicons name={icon} size={17} color={fg} style={styles.buttonIcon} /> : null}
-      <Text style={[styles.buttonText, { color: fg }, textStyle]} numberOfLines={2}>{title}</Text>
+      <Text
+        style={[styles.buttonText, { color: fg }, textStyle]}
+        numberOfLines={numberOfLines}
+        adjustsFontSizeToFit={adjustsFontSizeToFit}
+      >
+        {title}
+      </Text>
     </Pressable>
   );
 }

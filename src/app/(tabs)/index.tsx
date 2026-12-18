@@ -21,6 +21,7 @@ import {
   useAttendanceSync,
 } from "@/context/AttendanceContext";
 import type { AttendanceStatus } from "@/types/domain";
+import { isSlotEffectiveOnDate, slotMatchesCohortFilter } from "@/utils/cohortFilters";
 import {
   formatDisplayDate,
   formatDurationMinutes,
@@ -88,6 +89,54 @@ export default function DashboardScreen() {
     () => buildDailyRecordStatusMap(state.attendanceRecords, todayISO),
     [state.attendanceRecords, todayISO],
   );
+
+  const todayFilterDiagnostic = useMemo(() => {
+    if (todaySchedule.classes.length > 0) return null;
+    const sameDaySlots = state.slots.filter(
+      (s) =>
+        !s.deletedAt &&
+        s.isVerified !== false &&
+        s.dayOfWeek === todaySchedule.dayOfWeek,
+    );
+    if (sameDaySlots.length === 0) return null;
+    const cohortMatched = sameDaySlots.filter((s) =>
+      slotMatchesCohortFilter(s, {
+        division: state.profile?.division,
+        batch: state.profile?.batch,
+      }),
+    );
+    if (cohortMatched.length === 0) {
+      const div = state.profile?.division || "not set";
+      const batch = state.profile?.batch || "not set";
+      return `${sameDaySlots.length} class${sameDaySlots.length === 1 ? "" : "es"} exist on ${todaySchedule.dayLabel}, but none match your profile cohort (Div ${div} / ${batch}). Check Profile or Timetable filters.`;
+    }
+    const semMap = new Map(
+      state.semesters.filter((s) => !s.deletedAt).map((s) => [s.id, s]),
+    );
+    const effective = cohortMatched.filter((s) =>
+      isSlotEffectiveOnDate(s, todayISO, semMap),
+    );
+    if (effective.length === 0) {
+      const futureStart = cohortMatched
+        .map((s) => s.effectiveFrom ?? semMap.get(s.semesterId)?.startDate)
+        .filter((d): d is string => Boolean(d && d > todayISO))
+        .sort()[0];
+      if (futureStart) {
+        return `Your ${todaySchedule.dayLabel} timetable starts ${formatDisplayDate(parseISODateLocal(futureStart))} (${futureStart}).`;
+      }
+      return `${cohortMatched.length} ${todaySchedule.dayLabel} class${cohortMatched.length === 1 ? "" : "es"} fall outside the active semester or version date range.`;
+    }
+    return null;
+  }, [
+    state.profile?.batch,
+    state.profile?.division,
+    state.semesters,
+    state.slots,
+    todayISO,
+    todaySchedule.classes.length,
+    todaySchedule.dayLabel,
+    todaySchedule.dayOfWeek,
+  ]);
 
   const handlePressSubjectId = useCallback(
     (subjectId: string) => {
@@ -438,9 +487,11 @@ export default function DashboardScreen() {
               : "No Classes Scheduled Today"
           }
           message={
-            activeSemester && todayISO < activeSemester.startDate
-              ? `Your timetable starts ${formatDisplayDate(parseISODateLocal(activeSemester.startDate))}. You can review Monday's classes in the Timetable tab.`
-              : `There are no verified classes scheduled for ${todaySchedule.dayLabel}. Other days remain available in the Timetable tab.`
+            todayFilterDiagnostic
+              ? todayFilterDiagnostic
+              : activeSemester && todayISO < activeSemester.startDate
+                ? `Your timetable starts ${formatDisplayDate(parseISODateLocal(activeSemester.startDate))}. You can review Monday's classes in the Timetable tab.`
+                : `There are no verified classes scheduled for ${todaySchedule.dayLabel}. Other days remain available in the Timetable tab.`
           }
           actionTitle="Open Timetable"
           onAction={() => router.push("/(tabs)/timetable")}

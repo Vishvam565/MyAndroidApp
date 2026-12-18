@@ -43,6 +43,7 @@ import {
   compareIsoTimestamps,
   computeBackoffDelayMs,
   getAttendanceDedupKey,
+  isPermissionDeniedError,
   isTrueDivergentConflict,
   MAX_OUTBOX_AUTO_ATTEMPTS,
   reconcileStateSnapshots,
@@ -963,6 +964,9 @@ async function ensureAuthenticatedOwner(
   forceRefreshToken = false,
 ): Promise<void> {
   const auth = getFirebaseAuth();
+  if (auth && typeof auth.authStateReady === 'function') {
+    await auth.authStateReady();
+  }
   const currentUser = auth?.currentUser;
   if (!currentUser || currentUser.uid !== userId) {
     throw new SyncAuthRequiredError(
@@ -1086,17 +1090,44 @@ async function commitDocChunkWithIsolation(params: {
       await markOutboxItemsCompleted(userId, refsToComplete);
     }
     return { pushedCount: entries.length, firstErrorMessage: null };
-  } catch (batchErr) {
-    const batchClassified = classifyFirestoreSyncError(batchErr);
+  } catch (initialBatchErr) {
+    let batchErr: unknown = initialBatchErr;
+    let batchClassified = classifyFirestoreSyncError(batchErr, { operation: 'write' });
     if (batchClassified.kind === 'auth') {
       await recordFailures(entries, batchClassified.message, false);
       throw new SyncAuthRequiredError(batchClassified.message);
     }
 
-    // Before marking any document as failed_permanent on permission-denied,
-    // verify/refresh the Firebase ID token so expired sessions don't poison outbox.
-    if (batchClassified.kind === 'permanent') {
+    // On permission-denied, force-refresh the Firebase ID token once and retry the batch
+    // so an expired/stale token never falsely poisons the outbox.
+    if (isPermissionDeniedError(batchErr)) {
       await ensureAuthenticatedOwner(userId, true);
+      try {
+        const retryBatch = writeBatch(db);
+        for (const entry of entries) {
+          const ref = resolveDocRef(db, userId, entry.collection, entry.docId);
+          retryBatch.set(ref, entry.data);
+        }
+        await retryBatch.commit();
+        lastLocalCloudWriteAtMs = Date.now();
+        const refsToComplete = [
+          ...extraCompleteRefs,
+          ...entries
+            .map((e) => e.outboxRef)
+            .filter((r): r is OutboxCommitRef => Boolean(r)),
+        ];
+        if (refsToComplete.length > 0) {
+          await markOutboxItemsCompleted(userId, refsToComplete);
+        }
+        return { pushedCount: entries.length, firstErrorMessage: null };
+      } catch (retryErr) {
+        batchErr = retryErr;
+        batchClassified = classifyFirestoreSyncError(retryErr, { operation: 'write' });
+        if (batchClassified.kind === 'auth') {
+          await recordFailures(entries, batchClassified.message, false);
+          throw new SyncAuthRequiredError(batchClassified.message);
+        }
+      }
     }
 
     // Isolate failures per document so one rejected doc never poisons all others in the batch.
@@ -1783,9 +1814,13 @@ async function pushDirtyReconciledItems(
 
 async function runFullSyncInternal(
   userId: string,
-  options: { forceFullPull?: boolean; includeExhausted?: boolean } = {},
+  options: {
+    forceFullPull?: boolean;
+    includeExhausted?: boolean;
+    forceRefreshToken?: boolean;
+  } = {},
 ): Promise<SyncRunResult> {
-  await ensureAuthenticatedOwner(userId);
+  await ensureAuthenticatedOwner(userId, Boolean(options.forceRefreshToken));
   const db = getFirebaseFirestore();
   if (!db) {
     throw new Error('Cloud sync is not configured.');
@@ -1813,11 +1848,26 @@ async function runFullSyncInternal(
     remote = fetched.snapshot;
     cloudMetaMap = fetched.cloudMetaMap;
   } catch (err) {
-    const classified = classifyFirestoreSyncError(err);
-    if (classified.kind === 'auth') {
-      throw new SyncAuthRequiredError(classified.message);
+    if (isPermissionDeniedError(err)) {
+      await ensureAuthenticatedOwner(userId, true);
+      try {
+        const retried = await fetchRemoteSnapshot(db, userId, local, lastSyncedAt);
+        remote = retried.snapshot;
+        cloudMetaMap = retried.cloudMetaMap;
+      } catch (retryErr) {
+        const classified = classifyFirestoreSyncError(retryErr, { operation: 'read' });
+        if (classified.kind === 'auth') {
+          throw new SyncAuthRequiredError(classified.message);
+        }
+        throw new Error(classified.message);
+      }
+    } else {
+      const classified = classifyFirestoreSyncError(err, { operation: 'read' });
+      if (classified.kind === 'auth') {
+        throw new SyncAuthRequiredError(classified.message);
+      }
+      throw new Error(classified.message);
     }
-    throw new Error(classified.message);
   }
 
   const reconciled = reconcileStateSnapshots({
@@ -2108,13 +2158,18 @@ export async function syncResolvedConflictRecord(
 
 export async function syncWithFirestore(
   userId: string,
-  options: { forceFullPull?: boolean; includeExhausted?: boolean } = {},
+  options: {
+    forceFullPull?: boolean;
+    includeExhausted?: boolean;
+    forceRefreshToken?: boolean;
+  } = {},
 ): Promise<SyncRunResult> {
   if (activeSyncPromise) {
     if (
       activeSyncUserId === userId &&
       !options.forceFullPull &&
-      !options.includeExhausted
+      !options.includeExhausted &&
+      !options.forceRefreshToken
     ) {
       return activeSyncPromise;
     }
@@ -2227,7 +2282,7 @@ export function subscribeToUserCloudUpdates(
     };
 
   const makeErrorHandler = (collectionKey: string) => (err: unknown) => {
-    const classified = classifyFirestoreSyncError(err);
+    const classified = classifyFirestoreSyncError(err, { operation: 'listen' });
     if (classified.kind === 'transient') {
       console.warn(`[FirestoreListener] Transient error on ${collectionKey}:`, classified.message);
       return;

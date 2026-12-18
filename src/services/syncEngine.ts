@@ -637,9 +637,21 @@ export function resolveConflictChoice(params: {
 
 export type SyncFailureClass = 'transient' | 'auth' | 'permanent';
 
-export function classifyFirestoreSyncError(error: unknown): {
+export function isPermissionDeniedError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code).toLowerCase()
+      : '';
+  return code.includes('permission-denied');
+}
+
+export function classifyFirestoreSyncError(
+  error: unknown,
+  context?: { operation?: 'read' | 'write' | 'listen' },
+): {
   kind: SyncFailureClass;
   message: string;
+  code?: string;
 } {
   const code =
     typeof error === 'object' && error !== null && 'code' in error
@@ -650,19 +662,27 @@ export function classifyFirestoreSyncError(error: unknown): {
   if (
     code.includes('unauthenticated') ||
     code.includes('auth/user-token-expired') ||
-    code.includes('auth/invalid-user-token')
+    code.includes('auth/invalid-user-token') ||
+    code.includes('auth/user-disabled') ||
+    code.includes('auth/user-not-found')
   ) {
     return {
       kind: 'auth',
-      message: 'Session expired. Sign in again to resume cloud sync; local data is safe.',
+      code: code || 'unauthenticated',
+      message: 'Please sign in again to resume cloud sync; local data is safe.',
     };
   }
 
   if (code.includes('permission-denied')) {
+    const actionLabel =
+      context?.operation === 'read' || context?.operation === 'listen'
+        ? 'Cloud denied read access'
+        : 'Cloud rejected write';
     return {
       kind: 'permanent',
+      code: code || 'permission-denied',
       message:
-        'Cloud rejected write (permission-denied). Check your sign-in session and account permissions; local data remains safe.',
+        `${actionLabel} (permission-denied). Check your sign-in session and account permissions; local data remains safe.`,
     };
   }
 
@@ -676,6 +696,7 @@ export function classifyFirestoreSyncError(error: unknown): {
         : '';
     return {
       kind: 'permanent',
+      code: code || 'invalid-argument',
       message: `Cloud rejected write (invalid-argument).${fieldHint} Local data remains safe.`,
     };
   }
@@ -687,12 +708,14 @@ export function classifyFirestoreSyncError(error: unknown): {
   ) {
     return {
       kind: 'permanent',
+      code: code || 'validation',
       message: `Cloud rejected write (${code || 'validation'}). Local data remains safe.`,
     };
   }
 
   return {
     kind: 'transient',
+    code: code || undefined,
     message: msg || 'Network unavailable. Changes remain queued locally.',
   };
 }

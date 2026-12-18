@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import Constants from "expo-constants";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -25,6 +26,7 @@ import {
   Chip,
   SectionTitle,
 } from "@/components/attend/UiPrimitives";
+import { FIREBASE_CONFIG } from "@/config";
 import { DEFAULT_ATTENDANCE_TARGET } from "@/constants/app";
 import { useAppPalette } from "@/constants/palette";
 import { isValidationSyncErrorMessage } from "@/services/syncEngine";
@@ -289,16 +291,78 @@ export default function ProfileScreen() {
 
   const syncLabel =
     syncStatus.status === "synced"
-      ? "Synced"
+      ? "All synced"
       : syncStatus.status === "syncing"
         ? "Syncing"
         : syncStatus.status === "auth-required"
-          ? "Login required"
+          ? "Sign in again"
           : syncStatus.status === "offline"
             ? "Offline"
             : syncStatus.status === "error"
               ? "Sync failed"
               : "Local Only";
+
+  const showSyncDetails = () => {
+    const failedItemsCount =
+      syncStatus.failedPermanentCount > 0
+        ? syncStatus.failedPermanentCount
+        : syncStatus.pendingCount;
+    const summaryText =
+      syncStatus.status === "auth-required"
+        ? "Your sign-in session expired or needs re-authentication. Tap Sign In Again to resume syncing; your local attendance is safe."
+        : failedItemsCount > 0
+          ? `${failedItemsCount} item(s) could not sync to the cloud. Local changes remain safe on this device.`
+          : "Cloud sync encountered an error. Local changes remain safe on this device.";
+    const debugPayload = [
+      `AttendanceOS Sync Debug Info`,
+      `Timestamp: ${new Date().toISOString()}`,
+      `Project: ${FIREBASE_CONFIG.projectId ?? "unknown"}`,
+      `Status: ${syncStatus.status}`,
+      `Online: ${String(syncStatus.isOnline)}`,
+      `Pending: ${syncStatus.pendingCount}`,
+      `Failed: ${syncStatus.failedPermanentCount}`,
+      `Merged: ${syncStatus.conflictsResolved}`,
+      `Last Synced: ${syncStatus.lastSyncedAt ?? "never"}`,
+      `Error: ${syncStatus.lastError ?? "none"}`,
+    ].join("\n");
+
+    Alert.alert("Sync Details", `${summaryText}\n\n${syncStatus.lastError ?? ""}`, [
+      { text: "Close", style: "cancel" },
+      {
+        text: "Copy / Share Debug Info",
+        onPress: () => {
+          void Share.share({ message: debugPayload });
+        },
+      },
+    ]);
+  };
+
+  const [versionTapCount, setVersionTapCount] = useState(0);
+  const versionTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (versionTapTimerRef.current) {
+        clearTimeout(versionTapTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleVersionTap = () => {
+    if (versionTapTimerRef.current) {
+      clearTimeout(versionTapTimerRef.current);
+    }
+    const next = versionTapCount + 1;
+    if (next >= 7) {
+      setVersionTapCount(0);
+      router.push("/debug");
+      return;
+    }
+    setVersionTapCount(next);
+    versionTapTimerRef.current = setTimeout(() => {
+      setVersionTapCount(0);
+    }, 2500);
+  };
 
   const tabBarClearance = useFloatingTabBarClearance();
 
@@ -310,11 +374,14 @@ export default function ProfileScreen() {
     >
       {/* Student Profile Header */}
       <Card style={styles.profileCard}>
-        <View style={[styles.avatar, { backgroundColor: p.primarySoft }]}>
+        <Pressable
+          onLongPress={() => router.push("/debug")}
+          style={[styles.avatar, { backgroundColor: p.primarySoft }]}
+        >
           <Text style={[styles.avatarText, { color: p.primary }]}>
             {getProfileInitials(profile?.studentName)}
           </Text>
-        </View>
+        </Pressable>
         <View style={{ flex: 1, gap: 3 }}>
           <Text style={[styles.name, { color: p.text }]}>
             {profile?.studentName || "Student Profile"}
@@ -348,11 +415,15 @@ export default function ProfileScreen() {
             </Text>
             <Text style={[styles.prefSub, { color: p.textMuted }]}>
               {syncStatus.userId
-                ? syncStatus.status === "error"
-                  ? "Cloud Sync + offline cache • Sync failed — review details below"
-                  : syncStatus.status === "auth-required"
-                    ? "Cloud Sync + offline cache • Sign in again to resume sync"
-                    : `Cloud Sync + offline cache${syncStatus.lastSyncedAt ? ` • Last synced ${new Date(syncStatus.lastSyncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
+                ? syncStatus.status === "auth-required"
+                  ? "Please sign in again to resume cloud sync."
+                  : syncStatus.status === "offline" || !syncStatus.isOnline
+                    ? "Offline: changes are saved on this phone and will sync later."
+                    : syncStatus.status === "error"
+                      ? syncStatus.failedPermanentCount > 0
+                        ? `${syncStatus.failedPermanentCount} item(s) could not sync — review details below`
+                        : "Cloud sync needs attention — review details below"
+                      : `All synced${syncStatus.lastSyncedAt ? ` • Last synced ${new Date(syncStatus.lastSyncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
                 : "Stored locally on this device. Sign in to sync securely with the cloud."}
             </Text>
           </View>
@@ -384,7 +455,7 @@ export default function ProfileScreen() {
               ) : null}
             </View>
             {syncStatus.lastError ? (
-              <View style={{ gap: 4 }}>
+              <View style={{ gap: 6 }}>
                 <Text
                   style={{ color: p.danger, fontSize: 12, fontWeight: "600" }}
                 >
@@ -397,11 +468,24 @@ export default function ProfileScreen() {
                     re-upload it safely without losing local data.
                   </Text>
                 ) : null}
+                <View style={{ flexDirection: "row", gap: 12 }}>
+                  <Pressable onPress={showSyncDetails}>
+                    <Text
+                      style={{
+                        color: p.primary,
+                        fontSize: 12,
+                        fontWeight: "700",
+                      }}
+                    >
+                      Details / Copy debug info
+                    </Text>
+                  </Pressable>
+                </View>
               </View>
             ) : null}
             {syncStatus.status === "auth-required" ? (
               <ActionButton
-                title="Sign In Again to Resume Sync"
+                title="Please sign in again"
                 icon="key-outline"
                 onPress={() => router.push("/auth?from=profile")}
               />
@@ -619,6 +703,15 @@ export default function ProfileScreen() {
           onPress={confirmReset}
         />
       </Card>
+
+      <Pressable
+        onPress={handleVersionTap}
+        style={{ alignItems: "center", paddingVertical: 8 }}
+      >
+        <Text style={{ color: p.textMuted, fontSize: 12 }}>
+          AttendanceOS v{Constants.expoConfig?.version ?? "1.0.0"}
+        </Text>
+      </Pressable>
 
       {/* Edit Profile Modal */}
       <Modal

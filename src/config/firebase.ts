@@ -9,25 +9,15 @@ import {
 } from 'firebase/firestore';
 import { Platform } from 'react-native';
 
+import { FIREBASE_CONFIG, isBackendConfigured } from '@/config';
+
 type ReactNativePersistenceFactory = (storage: typeof AsyncStorage) => Persistence;
 
-function readEnv(value: string | undefined): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 // Single source of truth for Firebase options (identical across Expo Go and EAS APKs).
-export const firebaseConfig: FirebaseOptions = {
-  apiKey: readEnv(process.env.EXPO_PUBLIC_FIREBASE_API_KEY),
-  authDomain: readEnv(process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN),
-  projectId: readEnv(process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID),
-  storageBucket: readEnv(process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET),
-  messagingSenderId: readEnv(process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID),
-  appId: readEnv(process.env.EXPO_PUBLIC_FIREBASE_APP_ID),
-  measurementId: readEnv(process.env.EXPO_PUBLIC_FIREBASE_MEASUREMENT_ID) || undefined,
-};
+export const firebaseConfig: FirebaseOptions = FIREBASE_CONFIG;
 
 export function isFirebaseConfigured(): boolean {
-  return Boolean(firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId);
+  return isBackendConfigured();
 }
 
 let cachedApp: FirebaseApp | null = null;

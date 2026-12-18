@@ -159,6 +159,18 @@ export function detectSubjectCodeAndName(text: string): {
   };
 }
 
+const MAX_TIMETABLE_INPUT_CHARS = 100_000;
+const MAX_TIMETABLE_LINES = 500;
+
+function sanitizeTimetableField(value: string, maxLen: number): string {
+  const withoutControlChars = value.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim();
+  // Neutralize spreadsheet/CSV formula injection prefixes (=, +, @, or leading -expr)
+  const neutralized = /^[=+@]/.test(withoutControlChars) || /^-\s*[A-Za-z(]/.test(withoutControlChars)
+    ? `'${withoutControlChars}`
+    : withoutControlChars;
+  return neutralized.slice(0, maxLen);
+}
+
 function buildRecord(params: {
   id: string;
   day: { day: DayOfWeek; label: string } | null;
@@ -190,20 +202,25 @@ function buildRecord(params: {
   if (detectedType === 'unknown') confidence -= 6;
   confidence = Math.max(20, Math.min(99, Math.round(confidence)));
 
+  const safeCode = subjectCode ? sanitizeTimetableField(subjectCode, 48) : null;
+  const safeName = subjectName ? sanitizeTimetableField(subjectName, 180) : null;
+  const safeRoom = room ? sanitizeTimetableField(room, 80) : null;
+  const safeRaw = sanitizeTimetableField(params.rawText, 500);
+
   return {
     id: params.id,
     dayOfWeek: params.day?.day ?? null,
     dayLabel: params.day?.label,
     startTime: params.timeRange?.startTime ?? null,
     endTime: params.timeRange?.endTime ?? null,
-    subjectCode,
-    subjectName,
+    subjectCode: safeCode,
+    subjectName: safeName,
     sessionType,
     division,
     batch,
-    room,
+    room: safeRoom,
     faculty: null,
-    rawText: params.rawText.trim(),
+    rawText: safeRaw,
     confidence,
     warnings,
     needsReview: warnings.length > 0 || confidence < 75,
@@ -215,10 +232,21 @@ export function parseTimetableText(input: string): {
   warnings: string[];
   overallConfidence: number;
 } {
-  const lines = input
+  const warnings: string[] = [];
+  let boundedInput = typeof input === 'string' ? input : '';
+  if (boundedInput.length > MAX_TIMETABLE_INPUT_CHARS) {
+    boundedInput = boundedInput.slice(0, MAX_TIMETABLE_INPUT_CHARS);
+    warnings.push(`Timetable input exceeded ${MAX_TIMETABLE_INPUT_CHARS.toLocaleString()} characters and was truncated.`);
+  }
+
+  const allLines = boundedInput
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
+  const lines = allLines.slice(0, MAX_TIMETABLE_LINES);
+  if (allLines.length > MAX_TIMETABLE_LINES) {
+    warnings.push(`Timetable input exceeded ${MAX_TIMETABLE_LINES} lines; only the first ${MAX_TIMETABLE_LINES} lines were parsed.`);
+  }
 
   const records: ParsedTimetableRecord[] = [];
   let currentDay: { day: DayOfWeek; label: string } | null = null;
@@ -248,7 +276,6 @@ export function parseTimetableText(input: string): {
     }
   }
 
-  const warnings: string[] = [];
   if (records.length === 0) {
     warnings.push('No timetable rows detected. Try lines like: "Mon 09:00-10:00 CS301 Operating Systems LH-201".');
   }

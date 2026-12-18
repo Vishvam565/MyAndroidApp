@@ -18,6 +18,7 @@ import { DEFAULT_ATTENDANCE_TARGET, SUBJECT_COLORS } from "@/constants/app";
 import { ThemeModeContext } from "@/constants/palette";
 import {
   deleteCurrentAuthUser,
+  ensureAutoFirebaseSession,
   reauthenticateCurrentUser,
   sendPasswordReset,
   signInWithEmail,
@@ -339,6 +340,7 @@ export function AttendanceProvider({
   );
   const inFlightInteractiveAuthUidRef = useRef<string | null>(null);
   const isHydratedRef = useRef<boolean>(false);
+  const explicitSignOutRef = useRef<boolean>(false);
   const hasInitialAuthSettledRef = useRef<boolean>(false);
   const lastResumeSyncAtRef = useRef<number>(0);
   const attWatermarksRef = useRef<Record<string, AttendanceWatermarkEntry>>({});
@@ -512,7 +514,11 @@ export function AttendanceProvider({
   const syncForUser = useCallback(
     async (
       uid: string,
-      options: { forceFullPull?: boolean; includeExhausted?: boolean } = {},
+      options: {
+        forceFullPull?: boolean;
+        includeExhausted?: boolean;
+        forceRefreshToken?: boolean;
+      } = {},
     ) => {
       if (uid === LOCAL_OWNER_UID || !isFirebaseConfigured()) return;
       if (!isOnlineRef.current) {
@@ -609,13 +615,23 @@ export function AttendanceProvider({
 
   const syncNow = useCallback(
     async (
-      options: { forceFullPull?: boolean; includeExhausted?: boolean } = {},
+      options: {
+        forceFullPull?: boolean;
+        includeExhausted?: boolean;
+        forceRefreshToken?: boolean;
+      } = {},
     ) => {
       const uid = ownerUidRef.current;
       if (uid === LOCAL_OWNER_UID) return;
-      await syncForUser(uid, options);
+      await requeueFailedOutboxItems(uid);
+      await refreshSyncCounters(uid);
+      await syncForUser(uid, {
+        ...options,
+        includeExhausted: options.includeExhausted ?? true,
+        forceRefreshToken: options.forceRefreshToken ?? true,
+      });
     },
-    [syncForUser],
+    [refreshSyncCounters, syncForUser],
   );
 
   const retryFailedSync = useCallback(async () => {
@@ -623,7 +639,7 @@ export function AttendanceProvider({
     if (uid === LOCAL_OWNER_UID) return;
     await requeueFailedOutboxItems(uid);
     await refreshSyncCounters(uid);
-    await syncForUser(uid, { includeExhausted: true });
+    await syncForUser(uid, { includeExhausted: true, forceRefreshToken: true });
   }, [refreshSyncCounters, syncForUser]);
 
   const scheduleDebouncedSync = useCallback(
@@ -696,8 +712,12 @@ export function AttendanceProvider({
         }
       }
       hasCheckedNetworkRef.current = true;
-      if (online && wasOffline && ownerUidRef.current !== LOCAL_OWNER_UID) {
-        void syncForUser(ownerUidRef.current, { includeExhausted: true });
+      if (online && wasOffline) {
+        if (ownerUidRef.current !== LOCAL_OWNER_UID) {
+          void syncForUser(ownerUidRef.current, { includeExhausted: true });
+        } else if (isFirebaseConfigured() && !explicitSignOutRef.current) {
+          void ensureAutoFirebaseSession();
+        }
       }
     });
 
@@ -728,6 +748,10 @@ export function AttendanceProvider({
           setLastSyncError(classified.message);
         },
       );
+
+    if (isFirebaseConfigured() && !explicitSignOutRef.current) {
+      void ensureAutoFirebaseSession();
+    }
 
     const authUnsub = subscribeToAuthState((user) => {
       void (async () => {
@@ -1792,6 +1816,7 @@ export function AttendanceProvider({
 
   const signInCloud = useCallback(
     async (email: string, password: string) => {
+      explicitSignOutRef.current = false;
       inFlightInteractiveAuthUidRef.current = "__pending__";
       try {
         const user = await signInWithEmail(email, password);
@@ -1805,6 +1830,7 @@ export function AttendanceProvider({
 
   const signUpCloud = useCallback(
     async (email: string, password: string) => {
+      explicitSignOutRef.current = false;
       inFlightInteractiveAuthUidRef.current = "__pending__";
       try {
         const user = await signUpWithEmail(email, password);
@@ -1900,6 +1926,7 @@ export function AttendanceProvider({
   }, [syncForUser]);
 
   const signOutCloud = useCallback(async () => {
+    explicitSignOutRef.current = true;
     const activeUid = ownerUidRef.current;
     if (
       activeUid !== LOCAL_OWNER_UID &&

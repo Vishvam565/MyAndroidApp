@@ -7,7 +7,6 @@ import {
 } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
-import * as Updates from "expo-updates";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -17,14 +16,35 @@ import {
   View,
 } from "react-native";
 
-import { firebaseConfig, runStartupSelfCheck } from "@/config";
+import { runStartupSelfCheck } from "@/config";
 import { PALETTES } from "@/constants/palette";
 import { ThemeToggleButton } from "@/components/ThemeToggleButton";
 import { AnimatedSplashOverlay } from "@/components/AnimatedSplashOverlay";
 import { AttendanceProvider, useAttendance } from "@/context/AttendanceContext";
 import { getStartupRedirect } from "@/utils/startupFlow";
 
-export { ErrorBoundary } from "expo-router";
+export { AppErrorBoundary as ErrorBoundary } from "@/components/AppErrorBoundary";
+
+type GlobalErrorHandler = (error: unknown, isFatal?: boolean) => void;
+const globalErrorUtils = (
+  globalThis as unknown as {
+    ErrorUtils?: {
+      getGlobalHandler?: () => GlobalErrorHandler;
+      setGlobalHandler?: (handler: GlobalErrorHandler) => void;
+    };
+  }
+).ErrorUtils;
+
+if (
+  globalErrorUtils?.getGlobalHandler &&
+  globalErrorUtils?.setGlobalHandler
+) {
+  const prevHandler = globalErrorUtils.getGlobalHandler();
+  globalErrorUtils.setGlobalHandler((error: unknown, isFatal?: boolean) => {
+    console.error("[GlobalJSHandler]", { isFatal: Boolean(isFatal), error });
+    prevHandler?.(error, isFatal);
+  });
+}
 
 export const unstable_settings = {
   anchor: "(tabs)",
@@ -58,10 +78,6 @@ function RootNavigator() {
       void SplashScreen.hideAsync();
       if (!selfCheckRanRef.current) {
         selfCheckRanRef.current = true;
-        console.log("PROJECT:", firebaseConfig.projectId);
-        console.log("UPDATE ID:", Updates.updateId);
-        console.log("CHANNEL:", Updates.channel);
-        console.log("RUNTIME:", Updates.runtimeVersion);
         void runStartupSelfCheck();
       }
     }
@@ -195,6 +211,10 @@ function RootNavigator() {
             <Stack.Screen
               name="pdf-report"
               options={{ title: "Attendance PDF" }}
+            />
+            <Stack.Screen
+              name="debug"
+              options={{ title: "Diagnostics" }}
             />
           </Stack>
         </View>

@@ -1,7 +1,14 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
 import { useFloatingTabBarClearance } from '@/components/FloatingTabBar';
 import { ClassAttendanceCard } from '@/components/attend/ClassAttendanceCard';
@@ -19,7 +26,8 @@ import {
   useAttendanceData,
 } from '@/context/AttendanceContext';
 import type { AttendanceStatus } from '@/types/domain';
-import { parseISODateLocal, shiftISODate } from '@/utils/date';
+import { isSlotEffectiveOnDate, slotMatchesCohortFilter } from '@/utils/cohortFilters';
+import { formatDisplayDate, parseISODateLocal, shiftISODate } from '@/utils/date';
 import {
   buildDailyRecordStatusMap,
   buildDailySchedule,
@@ -30,12 +38,13 @@ export default function AttendanceScreen() {
   const p = useAppPalette();
   const router = useRouter();
   const params = useLocalSearchParams<{ date?: string; jump?: string }>();
-  const { state, todayISO } = useAttendanceData();
+  const { state, todayISO, isHydrated, storageError } = useAttendanceData();
   const {
     markAttendance,
     previewHoliday,
     markHoliday,
     removeHoliday,
+    retryHydration,
   } = useAttendanceActions();
 
   const paramDate =
@@ -140,6 +149,56 @@ export default function AttendanceScreen() {
     [state.attendanceRecords, selectedDateISO],
   );
 
+  const dayFilterDiagnostic = useMemo(() => {
+    if (schedule.classes.length > 0) return null;
+    const sameDaySlots = state.slots.filter(
+      (s) => !s.deletedAt && s.isVerified !== false && s.dayOfWeek === schedule.dayOfWeek,
+    );
+    if (sameDaySlots.length === 0) return null;
+    const cohortMatched = sameDaySlots.filter((s) =>
+      slotMatchesCohortFilter(s, {
+        division: state.profile?.division,
+        batch: state.profile?.batch,
+      }),
+    );
+    if (cohortMatched.length === 0) {
+      const div = state.profile?.division || 'not set';
+      const batch = state.profile?.batch || 'not set';
+      return `${sameDaySlots.length} class${sameDaySlots.length === 1 ? '' : 'es'} exist on ${schedule.dayLabel}, but none match your profile cohort (Div ${div} / ${batch}). Check Profile or Timetable filters.`;
+    }
+    const semMap = new Map(
+      state.semesters.filter((s) => !s.deletedAt).map((s) => [s.id, s]),
+    );
+    const effective = cohortMatched.filter((s) =>
+      isSlotEffectiveOnDate(s, selectedDateISO, semMap),
+    );
+    if (effective.length === 0) {
+      const futureStart = cohortMatched
+        .map((s) => s.effectiveFrom ?? semMap.get(s.semesterId)?.startDate)
+        .filter((d): d is string => Boolean(d && d > selectedDateISO))
+        .sort()[0];
+      if (futureStart) {
+        return `Your ${schedule.dayLabel} timetable is scheduled to take effect on ${formatDisplayDate(parseISODateLocal(futureStart))} (${futureStart}).`;
+      }
+      return `${cohortMatched.length} ${schedule.dayLabel} class${cohortMatched.length === 1 ? '' : 'es'} fall outside the active semester or version date range.`;
+    }
+    return null;
+  }, [
+    schedule.classes.length,
+    schedule.dayLabel,
+    schedule.dayOfWeek,
+    selectedDateISO,
+    state.profile?.batch,
+    state.profile?.division,
+    state.semesters,
+    state.slots,
+  ]);
+
+  const activeSubjectsCount = useMemo(
+    () => state.subjects.filter((s) => !s.deletedAt).length,
+    [state.subjects],
+  );
+
   const tabBarClearance = useFloatingTabBarClearance();
 
   const targetPendingClassId = useMemo(() => {
@@ -167,6 +226,31 @@ export default function AttendanceScreen() {
   useEffect(() => {
     scrollToPendingClass();
   }, [scrollToPendingClass]);
+
+  if (!isHydrated) {
+    return (
+      <View style={[styles.centerState, { backgroundColor: p.background }]}>
+        <ActivityIndicator size="large" color={p.primary} />
+        <Text style={[styles.centerStateText, { color: p.textSecondary }]}>
+          Loading attendance &amp; timetable…
+        </Text>
+      </View>
+    );
+  }
+
+  if (storageError) {
+    return (
+      <View style={[styles.centerState, { backgroundColor: p.background }]}>
+        <EmptyState
+          icon="cloud-offline-outline"
+          title="Could Not Load Attendance"
+          message={storageError}
+          actionTitle="Retry"
+          onAction={() => void retryHydration()}
+        />
+      </View>
+    );
+  }
 
   return (
     <ScrollView
@@ -285,13 +369,26 @@ export default function AttendanceScreen() {
           onAction={() => setHolidayModalOpen(true)}
         />
       ) : schedule.classes.length === 0 ? (
-        <EmptyState
-          icon="calendar-clear-outline"
-          title={`No Classes on ${schedule.dayLabel}`}
-          message="Add slots in the Timetable tab or parse your college timetable."
-          actionTitle="Open Timetable"
-          onAction={() => router.push('/(tabs)/timetable')}
-        />
+        activeSubjectsCount === 0 ? (
+          <EmptyState
+            icon="calendar-clear-outline"
+            title="No subjects found"
+            message="No subjects found, upload a timetable."
+            actionTitle="Upload Timetable"
+            onAction={() => router.push('/timetable-import')}
+          />
+        ) : (
+          <EmptyState
+            icon="calendar-clear-outline"
+            title={`No Classes on ${schedule.dayLabel}`}
+            message={
+              dayFilterDiagnostic ??
+              `No classes scheduled for ${schedule.dayLabel}. Use Timetable to view or add classes, or Mark Holiday above if the college is closed.`
+            }
+            actionTitle="Open Timetable"
+            onAction={() => router.push('/(tabs)/timetable')}
+          />
+        )
       ) : (
         <View
           style={{ gap: 10 }}
@@ -387,4 +484,12 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   smallChipText: { fontSize: 13, fontWeight: '700' },
+  centerState: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+    gap: 12,
+  },
+  centerStateText: { fontSize: 14, fontWeight: '600', textAlign: 'center' },
 });

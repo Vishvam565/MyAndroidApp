@@ -4,8 +4,6 @@ import * as Updates from 'expo-updates';
 import type { FirebaseOptions } from 'firebase/app';
 import { doc, getDoc } from 'firebase/firestore';
 
-import { getFirebaseAuth, getFirebaseFirestore } from '@/config/firebase';
-
 function readEnv(value: string | undefined): string {
   return typeof value === 'string' ? value.trim() : '';
 }
@@ -55,6 +53,7 @@ export interface BackendSelfCheckReport {
 
 export async function runStartupSelfCheck(): Promise<BackendSelfCheckReport> {
   const configured = isBackendConfigured();
+  const { getFirebaseAuth, getFirebaseFirestore } = await import('@/config/firebase');
   const auth = configured ? getFirebaseAuth() : null;
   const db = configured ? getFirebaseFirestore() : null;
 

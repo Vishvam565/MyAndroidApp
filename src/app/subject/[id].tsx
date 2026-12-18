@@ -37,7 +37,11 @@ import {
 } from "@/utils/attendanceCalculationEngine";
 
 export default function SubjectDetailScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id } = useLocalSearchParams<{ id?: string | string[] }>();
+  const safeSubjectId =
+    typeof id === "string" && id.trim().length > 0 && id.trim().length <= 128
+      ? id.trim()
+      : null;
   const { width } = useWindowDimensions();
   const isWideLayout = width >= 600;
   const p = useAppPalette();
@@ -55,7 +59,9 @@ export default function SubjectDetailScreen() {
   const [editInstructor, setEditInstructor] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
 
-  const subject = state.subjects.find((s) => !s.deletedAt && s.id === id);
+  const subject = safeSubjectId
+    ? state.subjects.find((s) => !s.deletedAt && s.id === safeSubjectId)
+    : undefined;
   const defaultTarget =
     state.profile?.defaultTargetPercentage ?? DEFAULT_ATTENDANCE_TARGET;
 
