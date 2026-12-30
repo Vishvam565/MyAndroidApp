@@ -1,8 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  FlatList,
   Platform,
   Pressable,
   ScrollView,
@@ -10,14 +11,11 @@ import {
   Text,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import {
-  Badge,
-  Card,
-  Chip,
-  EmptyState,
-} from "@/components/attend/UiPrimitives";
+import { Chip, EmptyState } from "@/components/attend/UiPrimitives";
 import { useAppPalette } from "@/constants/palette";
+import { RADII, SPACING, TYPOGRAPHY } from "@/constants/tokens";
 import {
   useAttendanceActions,
   useAttendanceNotifications,
@@ -31,6 +29,13 @@ import {
   type NotificationFilterCategory,
 } from "@/services/notificationEngine";
 import type { AppNotification } from "@/types/domain";
+
+type ViewableToken = { isViewable: boolean; item?: unknown };
+
+const NOTIFICATION_VIEWABILITY_CONFIG = {
+  itemVisiblePercentThreshold: 60,
+  minimumViewTime: 600,
+};
 
 function formatNotificationTime(iso: string): string {
   const date = new Date(iso);
@@ -57,6 +62,7 @@ function formatNotificationTime(iso: string): string {
 export default function NotificationsScreen() {
   const p = useAppPalette();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { notifications, unreadNotificationCount } = useAttendanceNotifications();
   const {
     markNotificationAsRead,
@@ -68,10 +74,31 @@ export default function NotificationsScreen() {
   const [selectedCategory, setSelectedCategory] =
     useState<NotificationFilterCategory>("all");
 
+  const seenIdsRef = useRef<Set<string>>(new Set());
+  const markReadRef = useRef(markNotificationAsRead);
+  useEffect(() => {
+    markReadRef.current = markNotificationAsRead;
+  }, [markNotificationAsRead]);
+
+  const handleViewableItemsChanged = useCallback(
+    ({ viewableItems }: { viewableItems: ViewableToken[] }) => {
+      for (const token of viewableItems) {
+        if (!token.isViewable) continue;
+        const item = token.item as AppNotification | undefined;
+        if (!item || item.isRead || seenIdsRef.current.has(item.id)) continue;
+        seenIdsRef.current.add(item.id);
+        markReadRef.current(item.id);
+      }
+    },
+    [],
+  );
+
   const filteredNotifications = useMemo(
     () => filterNotificationsByCategory(notifications, selectedCategory),
     [notifications, selectedCategory],
   );
+
+  const readCount = Math.max(0, notifications.length - unreadNotificationCount);
 
   const categoryCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -81,15 +108,21 @@ export default function NotificationsScreen() {
     return counts;
   }, [notifications]);
 
-  const handleOpenNotification = (item: AppNotification) => {
-    markNotificationAsRead(item.id);
-    if (item.actionRoute) {
-      const safeRoute = resolveSafeNotificationRoute(item.actionRoute);
-      router.push(safeRoute as never);
-    }
-  };
+  const handleOpenNotification = useCallback(
+    (item: AppNotification) => {
+      if (!item.isRead && !seenIdsRef.current.has(item.id)) {
+        seenIdsRef.current.add(item.id);
+        markNotificationAsRead(item.id);
+      }
+      if (item.actionRoute) {
+        const safeRoute = resolveSafeNotificationRoute(item.actionRoute);
+        router.push(safeRoute as never);
+      }
+    },
+    [markNotificationAsRead, router],
+  );
 
-  const handleClearAll = () => {
+  const handleClearAll = useCallback(() => {
     if (notifications.length === 0) return;
     if (Platform.OS === "web") {
       const ok =
@@ -111,54 +144,65 @@ export default function NotificationsScreen() {
         },
       ],
     );
-  };
+  }, [clearNotifications, notifications.length]);
 
-  return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: p.background }}
-      contentContainerStyle={styles.container}
-    >
-      {/* Summary and Bulk Actions */}
-      <Card style={styles.summaryCard}>
-        <View style={styles.summaryTop}>
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text style={[styles.summaryTitle, { color: p.text }]}>
-              Notification Center
-            </Text>
-            <Text style={[styles.summarySub, { color: p.textSecondary }]}>
-              {unreadNotificationCount > 0
-                ? `${unreadNotificationCount} unread • ${notifications.length} total`
-                : `${notifications.length} notification${notifications.length === 1 ? "" : "s"} • All caught up`}
-            </Text>
-          </View>
-          {unreadNotificationCount > 0 ? (
-            <Badge label={`${unreadNotificationCount} Unread`} tone="primary" />
-          ) : (
-            <Badge label="All Read" tone="success" />
-          )}
+  const listHeader = useMemo(
+    () => (
+      <View style={styles.headerBlock}>
+        {/* Summary Bar */}
+        <View
+          style={[
+            styles.summaryBar,
+            {
+              backgroundColor: p.cardMuted,
+              borderColor: p.border,
+            },
+          ]}
+        >
+          {[
+            { label: "Total", value: notifications.length, color: p.text },
+            { label: "Unread", value: unreadNotificationCount, color: p.primary },
+            { label: "Read", value: readCount, color: p.textSecondary },
+          ].map((stat, idx) => (
+            <View
+              key={stat.label}
+              style={[
+                styles.summaryCell,
+                idx > 0 && {
+                  borderLeftWidth: StyleSheet.hairlineWidth,
+                  borderLeftColor: p.border,
+                },
+              ]}
+            >
+              <Text style={[styles.summaryValue, { color: stat.color }]}>
+                {stat.value}
+              </Text>
+              <Text style={[styles.summaryLabel, { color: p.textMuted }]}>
+                {stat.label}
+              </Text>
+            </View>
+          ))}
         </View>
 
+        {/* Actions */}
         <View style={styles.bulkActions}>
           <Pressable
             accessibilityRole="button"
             disabled={unreadNotificationCount === 0}
             onPress={markAllNotificationsAsRead}
-            style={[
+            style={({ pressed }) => [
               styles.bulkBtn,
               {
-                backgroundColor:
-                  unreadNotificationCount > 0 ? p.primarySoft : p.cardMuted,
+                backgroundColor: p.card,
                 borderColor: p.border,
-                opacity: unreadNotificationCount === 0 ? 0.55 : 1,
+                opacity: unreadNotificationCount === 0 ? 0.45 : pressed ? 0.8 : 1,
               },
             ]}
           >
             <Ionicons
               name="checkmark-done-outline"
-              size={15}
-              color={
-                unreadNotificationCount > 0 ? p.primary : p.textMuted
-              }
+              size={16}
+              color={unreadNotificationCount > 0 ? p.primary : p.textMuted}
             />
             <Text
               style={[
@@ -177,19 +221,18 @@ export default function NotificationsScreen() {
             accessibilityRole="button"
             disabled={notifications.length === 0}
             onPress={handleClearAll}
-            style={[
+            style={({ pressed }) => [
               styles.bulkBtn,
               {
-                backgroundColor:
-                  notifications.length > 0 ? p.dangerSoft : p.cardMuted,
+                backgroundColor: p.card,
                 borderColor: p.border,
-                opacity: notifications.length === 0 ? 0.55 : 1,
+                opacity: notifications.length === 0 ? 0.45 : pressed ? 0.8 : 1,
               },
             ]}
           >
             <Ionicons
               name="trash-outline"
-              size={15}
+              size={16}
               color={notifications.length > 0 ? p.danger : p.textMuted}
             />
             <Text
@@ -202,286 +245,294 @@ export default function NotificationsScreen() {
             </Text>
           </Pressable>
         </View>
-      </Card>
 
-      {/* Category Filter Strip */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.filterStrip}
-      >
-        <Chip
-          label={`All (${notifications.length})`}
-          selected={selectedCategory === "all"}
-          onPress={() => setSelectedCategory("all")}
-        />
-        {NOTIFICATION_CATEGORIES.map((cat) => {
-          const count = categoryCounts.get(cat.key) ?? 0;
-          return (
-            <Chip
-              key={cat.key}
-              label={count > 0 ? `${cat.label} (${count})` : cat.label}
-              selected={selectedCategory === cat.key}
-              onPress={() => setSelectedCategory(cat.key)}
-            />
-          );
-        })}
-      </ScrollView>
-
-      {/* Notifications List */}
-      {filteredNotifications.length === 0 ? (
-        <EmptyState
-          icon="notifications-off-outline"
-          title={
-            selectedCategory === "all"
-              ? "No Notifications Yet"
-              : `No ${getNotificationCategoryLabel(selectedCategory)} Notifications`
-          }
-          message={
-            selectedCategory === "all"
-              ? "Important updates for your classes, practicals, attendance targets, and sync activity will appear here."
-              : "Switch to All or another category to inspect earlier updates."
-          }
-          actionTitle={selectedCategory !== "all" ? "Show All" : undefined}
-          onAction={
-            selectedCategory !== "all"
-              ? () => setSelectedCategory("all")
-              : undefined
-          }
-        />
-      ) : (
-        <View style={styles.list}>
-          {filteredNotifications.map((item) => {
-            const iconName = getNotificationCategoryIcon(
-              item.category,
-            ) as keyof typeof Ionicons.glyphMap;
-            const tone =
-              item.priority === "high"
-                ? "danger"
-                : item.category === "practical" || item.category === "attendance"
-                  ? "primary"
-                  : item.category === "sync"
-                    ? "success"
-                    : "neutral";
-
+        {/* Filter Strip */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterStrip}
+        >
+          <Chip
+            label={`All (${notifications.length})`}
+            selected={selectedCategory === "all"}
+            onPress={() => setSelectedCategory("all")}
+          />
+          {NOTIFICATION_CATEGORIES.map((cat) => {
+            const count = categoryCounts.get(cat.key) ?? 0;
             return (
-              <Pressable
-                key={item.id}
-                accessibilityRole="button"
-                onPress={() => handleOpenNotification(item)}
-              >
-                <Card
-                  style={[
-                    styles.itemCard,
-                    !item.isRead && {
-                      borderColor: p.primary,
-                      backgroundColor:
-                        p.mode === "dark" ? p.card : p.card,
-                    },
-                  ]}
-                >
-                  <View style={styles.itemRow}>
-                    <View
-                      style={[
-                        styles.iconWrap,
-                        {
-                          backgroundColor:
-                            item.priority === "high"
-                              ? p.dangerSoft
-                              : !item.isRead
-                                ? p.primarySoft
-                                : p.cardMuted,
-                        },
-                      ]}
-                    >
-                      <Ionicons
-                        name={iconName}
-                        size={18}
-                        color={
-                          item.priority === "high"
-                            ? p.danger
-                            : !item.isRead
-                              ? p.primary
-                              : p.textSecondary
-                        }
-                      />
-                    </View>
-
-                    <View style={{ flex: 1, gap: 4 }}>
-                      <View style={styles.titleRow}>
-                        <Text
-                          style={[
-                            styles.itemTitle,
-                            { color: p.text },
-                            !item.isRead && styles.unreadTitle,
-                          ]}
-                          numberOfLines={2}
-                        >
-                          {item.title}
-                        </Text>
-                        {!item.isRead ? (
-                          <View
-                            style={[
-                              styles.unreadDot,
-                              { backgroundColor: p.primary },
-                            ]}
-                          />
-                        ) : null}
-                      </View>
-
-                      <Text style={[styles.itemMessage, { color: p.textSecondary }]}>
-                        {item.message}
-                      </Text>
-
-                      <View style={styles.metaRow}>
-                        <Badge
-                          label={getNotificationCategoryLabel(item.category)}
-                          tone={tone}
-                        />
-                        <Text style={[styles.timeText, { color: p.textMuted }]}>
-                          {formatNotificationTime(item.timestamp)}
-                        </Text>
-                      </View>
-                    </View>
-                  </View>
-
-                  <View
-                    style={[
-                      styles.itemFooter,
-                      { borderTopColor: p.border },
-                    ]}
-                  >
-                    <View style={styles.footerLeft}>
-                      {!item.isRead ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          onPress={() => markNotificationAsRead(item.id)}
-                          hitSlop={8}
-                          style={styles.inlineAction}
-                        >
-                          <Ionicons
-                            name="checkmark-circle-outline"
-                            size={15}
-                            color={p.primary}
-                          />
-                          <Text style={[styles.inlineActionText, { color: p.primary }]}>
-                            Mark Read
-                          </Text>
-                        </Pressable>
-                      ) : (
-                        <Text style={[styles.readHint, { color: p.textMuted }]}>
-                          Read
-                        </Text>
-                      )}
-                      {item.actionRoute ? (
-                        <View style={styles.inlineAction}>
-                          <Ionicons
-                            name="open-outline"
-                            size={14}
-                            color={p.textSecondary}
-                          />
-                          <Text
-                            style={[
-                              styles.inlineActionText,
-                              { color: p.textSecondary },
-                            ]}
-                          >
-                            Open
-                          </Text>
-                        </View>
-                      ) : null}
-                    </View>
-
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Delete notification ${item.title}`}
-                      onPress={() => deleteNotification(item.id)}
-                      hitSlop={10}
-                      style={styles.inlineAction}
-                    >
-                      <Ionicons
-                        name="trash-outline"
-                        size={15}
-                        color={p.danger}
-                      />
-                      <Text style={[styles.inlineActionText, { color: p.danger }]}>
-                        Delete
-                      </Text>
-                    </Pressable>
-                  </View>
-                </Card>
-              </Pressable>
+              <Chip
+                key={cat.key}
+                label={count > 0 ? `${cat.label} (${count})` : cat.label}
+                selected={selectedCategory === cat.key}
+                onPress={() => setSelectedCategory(cat.key)}
+              />
             );
           })}
+        </ScrollView>
+      </View>
+    ),
+    [
+      p,
+      notifications.length,
+      unreadNotificationCount,
+      readCount,
+      markAllNotificationsAsRead,
+      handleClearAll,
+      selectedCategory,
+      categoryCounts,
+    ],
+  );
+
+  const renderItem = useCallback(
+    ({ item }: { item: AppNotification }) => {
+      const iconName = getNotificationCategoryIcon(
+        item.category,
+      ) as keyof typeof Ionicons.glyphMap;
+      const isHigh = item.priority === "high";
+      const iconColor = isHigh
+        ? p.danger
+        : !item.isRead
+          ? p.primary
+          : p.textMuted;
+      const iconBg = isHigh
+        ? p.dangerSoft
+        : !item.isRead
+          ? p.primarySoft
+          : p.cardMuted;
+
+      return (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => handleOpenNotification(item)}
+          style={({ pressed }) => [
+            styles.row,
+            {
+              backgroundColor: pressed ? p.cardMuted : p.background,
+              borderBottomColor: p.border,
+            },
+          ]}
+        >
+          <View style={[styles.iconWrap, { backgroundColor: iconBg }]}>
+            <Ionicons name={iconName} size={17} color={iconColor} />
+          </View>
+
+          <View style={styles.rowBody}>
+            <View style={styles.titleRow}>
+              <Text
+                style={[
+                  styles.itemTitle,
+                  { color: item.isRead ? p.textSecondary : p.text },
+                  !item.isRead && styles.unreadTitle,
+                ]}
+                numberOfLines={1}
+              >
+                {item.title}
+              </Text>
+              {!item.isRead ? (
+                <View
+                  style={[styles.unreadDot, { backgroundColor: p.primary }]}
+                />
+              ) : null}
+            </View>
+
+            <Text
+              style={[styles.itemMessage, { color: p.textSecondary }]}
+              numberOfLines={2}
+            >
+              {item.message}
+            </Text>
+
+            <View style={styles.metaRow}>
+              <Text style={[styles.metaText, { color: p.textMuted }]}>
+                {getNotificationCategoryLabel(item.category)} •{" "}
+                {formatNotificationTime(item.timestamp)}
+              </Text>
+              {item.actionRoute ? (
+                <Text style={[styles.openHint, { color: p.primary }]}>
+                  Open
+                </Text>
+              ) : null}
+            </View>
+          </View>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Delete notification ${item.title}`}
+            onPress={(e) => {
+              e.stopPropagation?.();
+              deleteNotification(item.id);
+            }}
+            hitSlop={10}
+            style={styles.deleteBtn}
+          >
+            <Ionicons name="trash-outline" size={16} color={p.textMuted} />
+          </Pressable>
+        </Pressable>
+      );
+    },
+    [p, handleOpenNotification, deleteNotification],
+  );
+
+  return (
+    <FlatList
+      data={filteredNotifications}
+      keyExtractor={(item) => item.id}
+      renderItem={renderItem}
+      ListHeaderComponent={listHeader}
+      ListEmptyComponent={
+        <View style={styles.emptyWrap}>
+          <EmptyState
+            icon="notifications-off-outline"
+            title={
+              selectedCategory === "all"
+                ? "No Notifications Yet"
+                : `No ${getNotificationCategoryLabel(selectedCategory)} Notifications`
+            }
+            message={
+              selectedCategory === "all"
+                ? "Updates for your classes, practicals, attendance targets, and sync activity will appear here."
+                : "Switch to All or another category to view earlier updates."
+            }
+            actionTitle={selectedCategory !== "all" ? "Show All" : undefined}
+            onAction={
+              selectedCategory !== "all"
+                ? () => setSelectedCategory("all")
+                : undefined
+            }
+          />
         </View>
-      )}
-    </ScrollView>
+      }
+      viewabilityConfig={NOTIFICATION_VIEWABILITY_CONFIG}
+      onViewableItemsChanged={handleViewableItemsChanged}
+      style={{ flex: 1, backgroundColor: p.background }}
+      contentContainerStyle={[
+        styles.listContent,
+        { paddingBottom: Math.max(24, insets.bottom + 16) },
+      ]}
+      removeClippedSubviews
+    />
   );
 }
 
 const styles = StyleSheet.create({
-  container: { padding: 16, gap: 12, paddingBottom: 44 },
-  summaryCard: { gap: 12 },
-  summaryTop: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 10,
+  listContent: {
+    flexGrow: 1,
   },
-  summaryTitle: { fontSize: 17, fontWeight: "800" },
-  summarySub: { fontSize: 12, fontWeight: "600" },
-  bulkActions: { flexDirection: "row", gap: 8 },
+  headerBlock: {
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.md,
+    paddingBottom: SPACING.sm,
+    gap: SPACING.md,
+  },
+  summaryBar: {
+    flexDirection: "row",
+    borderRadius: RADII.button,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: "hidden",
+  },
+  summaryCell: {
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: 10,
+    gap: 2,
+  },
+  summaryValue: {
+    fontSize: 16,
+    fontWeight: "700",
+  },
+  summaryLabel: {
+    ...TYPOGRAPHY.badge,
+    fontWeight: "600",
+  },
+  bulkActions: {
+    flexDirection: "row",
+    gap: SPACING.sm,
+  },
   bulkBtn: {
     flex: 1,
     minHeight: 40,
-    borderRadius: 12,
-    borderWidth: 1,
-    paddingHorizontal: 10,
+    borderRadius: RADII.button,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: SPACING.md,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
   },
-  bulkBtnText: { fontSize: 13, fontWeight: "700" },
-  filterStrip: { gap: 8, paddingVertical: 2 },
-  list: { gap: 10 },
-  itemCard: { gap: 10, padding: 14 },
-  itemRow: { flexDirection: "row", gap: 12, alignItems: "flex-start" },
+  bulkBtnText: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  filterStrip: {
+    gap: SPACING.sm,
+    paddingVertical: 2,
+  },
+  row: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: SPACING.md,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: 13,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   iconWrap: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
+    width: 34,
+    height: 34,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
+    marginTop: 2,
+    flexShrink: 0,
+  },
+  rowBody: {
+    flex: 1,
+    gap: 3,
   },
   titleRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 8,
+    gap: SPACING.sm,
   },
-  itemTitle: { fontSize: 15, fontWeight: "700", flex: 1 },
-  unreadTitle: { fontWeight: "800" },
-  unreadDot: { width: 8, height: 8, borderRadius: 4 },
-  itemMessage: { fontSize: 13, lineHeight: 18 },
+  itemTitle: {
+    fontSize: 14,
+    fontWeight: "600",
+    flex: 1,
+  },
+  unreadTitle: {
+    fontWeight: "700",
+  },
+  unreadDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    flexShrink: 0,
+  },
+  itemMessage: {
+    ...TYPOGRAPHY.body,
+  },
   metaRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 8,
-    flexWrap: "wrap",
+    gap: SPACING.sm,
     marginTop: 2,
   },
-  timeText: { fontSize: 11, fontWeight: "600" },
-  itemFooter: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    borderTopWidth: 1,
-    paddingTop: 8,
+  metaText: {
+    ...TYPOGRAPHY.caption,
+    fontSize: 11,
   },
-  footerLeft: { flexDirection: "row", alignItems: "center", gap: 14 },
-  inlineAction: { flexDirection: "row", alignItems: "center", gap: 4 },
-  inlineActionText: { fontSize: 12, fontWeight: "700" },
-  readHint: { fontSize: 12, fontWeight: "600" },
+  openHint: {
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  deleteBtn: {
+    padding: 4,
+    marginTop: 2,
+    flexShrink: 0,
+  },
+  emptyWrap: {
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.lg,
+  },
 });

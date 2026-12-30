@@ -1,0 +1,110 @@
+name: Android APK GitHub Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.1)"
+        required: true
+        type: string
+      publish_release:
+        description: "Publish release immediately (false = create draft first)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-draft-release:
+    name: Build APK & Draft GitHub Release
+    runs-on: ubuntu-latest
+    env:
+      EXPO_NO_TELEMETRY: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript check
+        run: npx tsc --noEmit -p tsconfig.json
+
+      - name: Run ESLint
+        run: npx eslint src scripts
+
+      - name: Run Vitest & Node.js tests
+        run: npm test
+
+      - name: Validate Expo configuration
+        run: npx expo config --type public --json > /dev/null
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+            DRAFT=$( [ "${{ github.event.inputs.publish_release }}" = "true" ] && echo "false" || echo "true" )
+          else
+            TAG="${GITHUB_REF_NAME}"
+            DRAFT="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "draft=$DRAFT" >> "$GITHUB_OUTPUT"
+          echo "apk_name=AttendanceOS-${TAG}.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android APK on EAS
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          npx eas-cli@latest build \
+            --profile production-apk \
+            --platform android \
+            --non-interactive \
+            --wait \
+            --json > eas-build.json
+
+      - name: Download built APK from EAS
+        run: |
+          node -e '
+            const fs = require("fs");
+            const data = JSON.parse(fs.readFileSync("eas-build.json", "utf8"));
+            const build = Array.isArray(data) ? data[0] : data;
+            const url = build?.artifacts?.buildUrl || build?.artifacts?.applicationArchiveUrl;
+            if (!url) throw new Error("No APK artifact URL returned by EAS Build.");
+            fs.writeFileSync("apk-url.txt", url);
+          '
+          APK_URL=$(cat apk-url.txt)
+          curl -fL "$APK_URL" -o "${{ steps.meta.outputs.apk_name }}"
+          ls -lh "${{ steps.meta.outputs.apk_name }}"
+
+      - name: Create Draft GitHub Release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: AttendanceOS ${{ steps.meta.outputs.tag }}
+          draft: ${{ steps.meta.outputs.draft }}
+          prerelease: false
+          generate_release_notes: true
+          files: ${{ steps.meta.outputs.apk_name }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

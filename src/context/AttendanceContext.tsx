@@ -36,6 +36,25 @@ import {
   syncWithFirestore,
 } from "@/services/firestoreSyncService";
 import {
+  AUTO_SYNC_INTERVAL_MS,
+  computeNextAutoSyncAt,
+  registerBackgroundSyncAsync,
+  shouldSyncOnForegroundResume,
+  unregisterBackgroundSyncAsync,
+} from "@/services/backgroundSync";
+import {
+  registerForReleasePushNotifications,
+  subscribeToReleaseNotificationTaps,
+  unregisterDevicePushToken,
+} from "@/services/pushNotifications";
+import {
+  applyOtaUpdateSafely,
+  checkForOtaUpdate,
+  createInitialOtaUpdateState,
+  downloadOtaUpdate,
+  type OtaUpdateState,
+} from "@/services/updateManager";
+import {
   claimLocalDataForUser,
   clearOwnerLocalData,
   computeSyncCounters,
@@ -171,6 +190,8 @@ export interface AttendanceNotificationsContextValue {
   notifications: AppNotification[];
   unreadNotificationCount: number;
   notificationPreferences: NotificationPreferences;
+  otaUpdate: OtaUpdateState;
+  updateModalVisible: boolean;
 }
 
 export interface AttendanceActionsContextValue {
@@ -250,6 +271,10 @@ export interface AttendanceActionsContextValue {
     recordKey: string,
     choice: "local" | "remote",
   ) => Promise<{ ok: boolean; error?: string }>;
+  checkForAppUpdate: (manual?: boolean) => Promise<void>;
+  downloadAppUpdate: () => Promise<void>;
+  applyAppUpdate: () => Promise<{ applied: boolean; reason: string | null }>;
+  setUpdateModalVisible: (visible: boolean) => void;
 }
 
 type AttendanceContextValue = AttendanceDataContextValue &
@@ -318,9 +343,22 @@ export function AttendanceProvider({
   const [isSyncing, setIsSyncing] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [failedPermanentCount, setFailedPermanentCount] = useState(0);
+  const [otaUpdate, setOtaUpdate] = useState<OtaUpdateState>(() =>
+    createInitialOtaUpdateState(),
+  );
+  const [updateModalVisible, setUpdateModalVisible] = useState(false);
+  const dismissedReleaseIdRef = useRef<string | null>(null);
+  const otaUpdateRef = useRef(otaUpdate);
+  useEffect(() => {
+    otaUpdateRef.current = otaUpdate;
+  }, [otaUpdate]);
   const [conflicts, setConflicts] = useState<RecordConflictItem[]>([]);
   const [conflictBackups, setConflictBackups] = useState<ConflictResolutionBackup[]>([]);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const lastSyncedAtRef = useRef<string | null>(null);
+  useEffect(() => {
+    lastSyncedAtRef.current = lastSyncedAt;
+  }, [lastSyncedAt]);
   const [conflictsResolved, setConflictsResolved] = useState(0);
   const [lastSyncError, setLastSyncError] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
@@ -1933,6 +1971,8 @@ export function AttendanceProvider({
       isOnlineRef.current &&
       isFirebaseConfigured()
     ) {
+      await unregisterDevicePushToken(activeUid);
+      await unregisterBackgroundSyncAsync();
       try {
         await flushOutboxToFirestore(activeUid);
       } catch (err) {
@@ -1941,6 +1981,151 @@ export function AttendanceProvider({
     }
     await signOutCurrentUser();
   }, []);
+
+  const checkForAppUpdate = useCallback(
+    async (manual = true) => {
+      if (manual) {
+        dismissedReleaseIdRef.current = null;
+        setOtaUpdate((prev) => ({ ...prev, status: "checking", errorMessage: null }));
+      }
+      const patch = await checkForOtaUpdate({
+        manual,
+        lastCheckedAt: otaUpdateRef.current.lastCheckedAt,
+      });
+      if (Object.keys(patch).length === 0) return;
+
+      setOtaUpdate((prev) => ({ ...prev, ...patch }));
+      if (patch.status === "available") {
+        const note = patch.releaseNote ?? otaUpdateRef.current.releaseNote;
+        emitNotification({
+          id: `ota-update-${note.releaseId}`,
+          title: "A New AttendanceOS Update Is Available!",
+          message: `${note.releaseLabel} — ${note.notes[0] ?? "Tap to update now."}`,
+          category: "updates",
+          actionRoute: "/(tabs)/profile",
+          priority: "high",
+          reNotifyIfChanged: true,
+        });
+        if (manual || dismissedReleaseIdRef.current !== note.releaseId) {
+          setUpdateModalVisible(true);
+        }
+      }
+    },
+    [emitNotification],
+  );
+
+  const downloadAppUpdate = useCallback(async () => {
+    setOtaUpdate((prev) => ({ ...prev, status: "downloading", errorMessage: null }));
+    const patch = await downloadOtaUpdate();
+    setOtaUpdate((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const applyAppUpdate = useCallback(async () => {
+    return applyOtaUpdateSafely(
+      {
+        isSyncing,
+        pendingCount: pendingCountRef.current,
+      },
+      { allowWithPendingQueue: true },
+    );
+  }, [isSyncing]);
+
+  useEffect(() => {
+    if (!isHydrated) return;
+    let active = true;
+    void checkForOtaUpdate({
+      manual: false,
+      lastCheckedAt: null,
+    }).then((patch) => {
+      if (!active || Object.keys(patch).length === 0) return;
+      setOtaUpdate((prev) => ({ ...prev, ...patch }));
+      if (patch.status === "available") {
+        const note = patch.releaseNote ?? otaUpdateRef.current.releaseNote;
+        emitNotification({
+          id: `ota-update-${note.releaseId}`,
+          title: "A New AttendanceOS Update Is Available!",
+          message: `${note.releaseLabel} — ${note.notes[0] ?? "Tap to update now."}`,
+          category: "updates",
+          actionRoute: "/(tabs)/profile",
+          priority: "high",
+          reNotifyIfChanged: true,
+        });
+        if (dismissedReleaseIdRef.current !== note.releaseId) {
+          setUpdateModalVisible(true);
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isHydrated, emitNotification]);
+
+  useEffect(() => {
+    if (!isHydrated) return;
+    const sub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        void checkForAppUpdate(false);
+      }
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [isHydrated, checkForAppUpdate]);
+
+  useEffect(() => {
+    if (!isHydrated) return;
+    return subscribeToReleaseNotificationTaps(() => {
+      setUpdateModalVisible(true);
+      void checkForAppUpdate(true);
+    });
+  }, [isHydrated, checkForAppUpdate]);
+
+  useEffect(() => {
+    if (!isHydrated || !authUser?.uid || !isOnline || !isFirebaseConfigured()) return;
+    void registerForReleasePushNotifications({
+      userId: authUser.uid,
+      enabledByPreference: notificationPreferences.appAnnouncements,
+    });
+  }, [
+    isHydrated,
+    authUser?.uid,
+    isOnline,
+    notificationPreferences.appAnnouncements,
+  ]);
+
+  useEffect(() => {
+    if (!isHydrated || !authUser?.uid || !isFirebaseConfigured()) return;
+    void registerBackgroundSyncAsync();
+  }, [isHydrated, authUser?.uid]);
+
+  useEffect(() => {
+    if (!isHydrated || !authUser?.uid || !isFirebaseConfigured()) return;
+    const uid = authUser.uid;
+
+    const appStateSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState !== "active") return;
+      if (ownerUidRef.current !== uid || !isOnlineRef.current) return;
+      if (
+        shouldSyncOnForegroundResume(
+          lastSyncedAtRef.current,
+          pendingCountRef.current,
+        )
+      ) {
+        void syncForUser(uid);
+      }
+    });
+
+    const periodicTimer = setInterval(() => {
+      if (ownerUidRef.current === uid && isOnlineRef.current) {
+        void syncForUser(uid);
+      }
+    }, AUTO_SYNC_INTERVAL_MS);
+
+    return () => {
+      appStateSub.remove();
+      clearInterval(periodicTimer);
+    };
+  }, [isHydrated, authUser?.uid, syncForUser]);
 
   const deleteCloudAccount = useCallback(async (password: string) => {
     const activeUid = ownerUidRef.current;
@@ -2131,6 +2316,7 @@ export function AttendanceProvider({
       failedPermanentCount,
       unresolvedConflictsCount: conflicts.length,
       lastSyncedAt,
+      nextAutoSyncAt: authUser ? computeNextAutoSyncAt(lastSyncedAt, pendingCount) : null,
       conflictsResolved,
       lastError: lastSyncError,
     };
@@ -2191,8 +2377,16 @@ export function AttendanceProvider({
       notifications,
       unreadNotificationCount,
       notificationPreferences,
+      otaUpdate,
+      updateModalVisible,
     }),
-    [notifications, unreadNotificationCount, notificationPreferences],
+    [
+      notifications,
+      unreadNotificationCount,
+      notificationPreferences,
+      otaUpdate,
+      updateModalVisible,
+    ],
   );
 
   const actionsValue = useMemo<AttendanceActionsContextValue>(
@@ -2230,6 +2424,10 @@ export function AttendanceProvider({
       retryFailedSync,
       retryHydration,
       resolveRecordConflict,
+      checkForAppUpdate,
+      downloadAppUpdate,
+      applyAppUpdate,
+      setUpdateModalVisible,
     }),
     [
       setThemePreference,
@@ -2265,6 +2463,10 @@ export function AttendanceProvider({
       retryFailedSync,
       retryHydration,
       resolveRecordConflict,
+      checkForAppUpdate,
+      downloadAppUpdate,
+      applyAppUpdate,
+      setUpdateModalVisible,
     ],
   );
 

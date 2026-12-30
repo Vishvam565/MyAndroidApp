@@ -16,10 +16,12 @@ import {
   View,
 } from "react-native";
 
+import "@/services/backgroundSync";
 import { runStartupSelfCheck } from "@/config";
 import { PALETTES } from "@/constants/palette";
 import { ThemeToggleButton } from "@/components/ThemeToggleButton";
 import { AnimatedSplashOverlay } from "@/components/AnimatedSplashOverlay";
+import { UpdateAvailableModal } from "@/components/attend/UpdateAvailableModal";
 import { AttendanceProvider, useAttendance } from "@/context/AttendanceContext";
 import { getStartupRedirect } from "@/utils/startupFlow";
 
@@ -61,6 +63,12 @@ function RootNavigator() {
     resolvedTheme,
     state,
     syncStatus,
+    otaUpdate,
+    updateModalVisible,
+    setUpdateModalVisible,
+    checkForAppUpdate,
+    downloadAppUpdate,
+    applyAppUpdate,
   } =
     useAttendance();
   const router = useRouter();
@@ -221,6 +229,22 @@ function RootNavigator() {
         {isHydrated && introVisible ? (
           <AnimatedSplashOverlay onFinished={handleIntroFinished} />
         ) : null}
+        <UpdateAvailableModal
+          visible={updateModalVisible && !introVisible}
+          otaUpdate={otaUpdate}
+          isSyncing={syncStatus.status === "syncing"}
+          pendingCount={syncStatus.pendingCount}
+          onUpdateNow={() => void downloadAppUpdate()}
+          onApplyRestart={() => {
+            void applyAppUpdate().then((res) => {
+              if (!res.applied && res.reason) {
+                console.warn("[UpdateManager] Restart deferred:", res.reason);
+              }
+            });
+          }}
+          onCheckAgain={() => void checkForAppUpdate(true)}
+          onLater={() => setUpdateModalVisible(false)}
+        />
       </>
     </ThemeProvider>
   );

@@ -1,5 +1,4 @@
 import { Ionicons } from "@expo/vector-icons";
-import { Image } from "expo-image";
 import React from "react";
 import {
   Pressable,
@@ -12,6 +11,7 @@ import {
 } from "react-native";
 
 import { useAppPalette } from "@/constants/palette";
+import { CONTROL_HEIGHT, RADII, SPACING, TYPOGRAPHY } from "@/constants/tokens";
 
 export function Card({
   children,
@@ -28,7 +28,7 @@ export function Card({
         {
           backgroundColor: p.card,
           borderColor: p.border,
-          shadowColor: p.primary,
+          shadowColor: "#000000",
         },
         style,
       ]}
@@ -166,18 +166,7 @@ export function ActionButton({
         style,
       ]}
     >
-      {variant === "primary" ? (
-        <Image
-          source={
-            p.mode === "dark"
-              ? require("@/assets/images/dark-button-gradient.png")
-              : require("@/assets/images/green-hero-gradient.png")
-          }
-          contentFit="cover"
-          style={styles.gradient}
-        />
-      ) : null}
-      {icon ? <Ionicons name={icon} size={17} color={fg} style={styles.buttonIcon} /> : null}
+      {icon ? <Ionicons name={icon} size={18} color={fg} style={styles.buttonIcon} /> : null}
       <Text
         style={[styles.buttonText, { color: fg }, textStyle]}
         numberOfLines={numberOfLines}
@@ -286,24 +275,22 @@ export function EmptyState({
 
 const styles = StyleSheet.create({
   card: {
-    borderRadius: 20,
-    borderWidth: 1,
-    padding: 16,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.045,
-    shadowRadius: 12,
+    borderRadius: RADII.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: SPACING.lg,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
     elevation: 1,
   },
-  gradient: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
   badge: {
-    paddingHorizontal: 8,
+    paddingHorizontal: SPACING.sm,
     paddingVertical: 3,
-    borderRadius: 999,
+    borderRadius: RADII.badge,
     alignSelf: "flex-start",
   },
   badgeText: {
-    fontSize: 11,
-    fontWeight: "700",
+    ...TYPOGRAPHY.badge,
   },
   progressTrack: {
     width: "100%",
@@ -317,12 +304,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    minHeight: 48,
-    gap: 8,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderRadius: 999,
-    overflow: "hidden",
+    minHeight: CONTROL_HEIGHT.button,
+    gap: SPACING.sm,
+    paddingVertical: SPACING.md,
+    paddingHorizontal: SPACING.lg,
+    borderRadius: RADII.button,
   },
   buttonIcon: {
     flexShrink: 0,
@@ -347,13 +333,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 10,
-    marginTop: 6,
+    marginBottom: SPACING.sm,
+    marginTop: SPACING.sm,
   },
   sectionTitle: {
-    fontSize: 18,
-    fontWeight: "800",
-    letterSpacing: -0.4,
+    ...TYPOGRAPHY.sectionTitle,
   },
   sectionAction: {
     fontSize: 13,

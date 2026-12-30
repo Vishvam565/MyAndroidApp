@@ -18,6 +18,7 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { useAppPalette } from "@/constants/palette";
+import { ICON_SIZE } from "@/constants/tokens";
 
 type FloatingTabBarProps = Parameters<
   NonNullable<React.ComponentProps<typeof Tabs>["tabBar"]>
@@ -107,7 +108,7 @@ function FloatingTabItem({
 
   const iconColor = isFocused ? activeColor : inactiveColor;
 
-  const iconSize = itemSize <= 48 ? 20 : 22;
+  const iconSize = ICON_SIZE.tab;
 
   return (
     <Pressable

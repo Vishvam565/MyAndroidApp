@@ -2,9 +2,13 @@ import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { useFloatingTabBarClearance } from "@/components/FloatingTabBar";
+import {
+  AttendanceWarningIcon,
+  classifyAttendanceWarningSeverity,
+} from "@/components/attend/AttendanceWarningIcon";
 import { ClassAttendanceCard } from "@/components/attend/ClassAttendanceCard";
 import {
   Badge,
@@ -431,28 +435,88 @@ export default function DashboardScreen() {
         <View style={{ gap: 10 }}>
           <SectionTitle title="Attendance Warnings" />
           <Card style={{ padding: 0, overflow: "hidden" }}>
-            {warnings.slice(0, 3).map((w, idx) => (
-              <View
-                key={w.id}
-                style={[
-                  styles.warnRow,
-                  idx > 0 && { borderTopWidth: 1, borderTopColor: p.border },
-                ]}
-              >
-                <View style={styles.warnHeader}>
-                  <Ionicons name="warning-outline" size={16} color={p.danger} />
-                  <Text
-                    style={[styles.warnTitle, { color: p.danger }]}
-                    numberOfLines={1}
+            {warnings.slice(0, 3).map((w, idx) => {
+              const severity = classifyAttendanceWarningSeverity({
+                percentage: w.percentage,
+                threshold: w.threshold,
+                hasEligibleSessions: w.countedSessions > 0,
+              });
+              const titleColor =
+                severity === "below-target"
+                  ? p.danger
+                  : severity === "approaching"
+                    ? p.warning
+                    : p.textSecondary;
+
+              const handlePressWarning = () => {
+                Alert.alert(
+                  `${w.label} • ${w.percentage.toFixed(1)}%`,
+                  `${w.explanation}\n\nTarget: ${w.threshold}% (${w.presentCount}/${w.countedSessions} counted)\n\n${w.recoveryHint}`,
+                  [
+                    { text: "Close", style: "cancel" },
+                    {
+                      text: w.subjectId ? "Open Subject" : "Open Attendance",
+                      onPress: () => {
+                        if (w.subjectId) {
+                          router.push({
+                            pathname: "/subject/[id]",
+                            params: { id: w.subjectId },
+                          });
+                        } else {
+                          router.navigate("/(tabs)/attendance");
+                        }
+                      },
+                    },
+                  ],
+                );
+              };
+
+              return (
+                <Pressable
+                  key={w.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Attendance warning for ${w.label}, ${w.percentage.toFixed(1)} percent. Tap for details.`}
+                  onPress={handlePressWarning}
+                  style={({ pressed }) => [
+                    styles.warnRow,
+                    idx > 0 && {
+                      borderTopWidth: StyleSheet.hairlineWidth,
+                      borderTopColor: p.border,
+                    },
+                    pressed && { backgroundColor: p.cardMuted },
+                  ]}
+                >
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 10,
+                    }}
                   >
-                    {w.label} • {w.percentage.toFixed(1)}%
-                  </Text>
-                </View>
-                <Text style={[styles.warnText, { color: p.textSecondary }]}>
-                  {w.recoveryHint}
-                </Text>
-              </View>
-            ))}
+                    <AttendanceWarningIcon severity={severity} size={17} />
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text
+                        style={[styles.warnTitle, { color: titleColor }]}
+                        numberOfLines={1}
+                      >
+                        {w.label} • {w.percentage.toFixed(1)}%
+                      </Text>
+                      <Text
+                        style={[styles.warnText, { color: p.textSecondary }]}
+                        numberOfLines={2}
+                      >
+                        {w.recoveryHint}
+                      </Text>
+                    </View>
+                    <Ionicons
+                      name="chevron-forward"
+                      size={16}
+                      color={p.textMuted}
+                    />
+                  </View>
+                </Pressable>
+              );
+            })}
           </Card>
         </View>
       ) : null}

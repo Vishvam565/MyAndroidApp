@@ -2066,6 +2066,12 @@ async function runFullSyncInternal(
 
   const syncedAt = new Date().toISOString();
   await setLastSyncTimestamp(userId, syncedAt);
+  console.info('[CloudSync] Sync completed:', {
+    userId,
+    pushedCount: pushedOutbox + pushedDirty,
+    conflictsResolved: reconciled.conflictsResolved,
+    syncedAt,
+  });
 
   return {
     mergedState: finalMergedState,
@@ -2197,13 +2203,13 @@ export async function deleteAllUserCloudData(userId: string): Promise<number> {
   await ensureAuthenticatedOwner(userId, true);
 
   const collectionNames = [
-    'meta',
     'semesters',
     'subjects',
     'timetableSlots',
     'attendanceRecords',
     'holidays',
     'exceptions',
+    'devices',
   ] as const;
 
   let deletedCount = 0;
@@ -2212,7 +2218,11 @@ export async function deleteAllUserCloudData(userId: string): Promise<number> {
     const snapshots = await Promise.all(
       collectionNames.map((name) => getDocs(collection(db, 'users', userId, name))),
     );
-    const refs = snapshots.flatMap((snap) => snap.docs.map((d) => d.ref));
+    const refs = [
+      doc(db, 'users', userId, 'meta', 'profile'),
+      doc(db, 'users', userId, 'meta', 'settings'),
+      ...snapshots.flatMap((snap) => snap.docs.map((d) => d.ref)),
+    ];
     for (let i = 0; i < refs.length; i += BATCH_LIMIT) {
       const chunk = refs.slice(i, i + BATCH_LIMIT);
       const batch = writeBatch(db);
@@ -2235,10 +2245,74 @@ export async function deleteAllUserCloudData(userId: string): Promise<number> {
   }
 }
 
+export type WatchedCloudListenerSpec =
+  | { kind: 'doc'; key: string; path: string; collection: 'meta'; docId: 'profile' | 'settings' }
+  | {
+      kind: 'collection';
+      key: string;
+      path: string;
+      collection: 'semesters' | 'subjects' | 'timetableSlots' | 'attendanceRecords' | 'holidays' | 'exceptions';
+    };
+
+export function getWatchedCloudListenerSpecs(userId: string): WatchedCloudListenerSpec[] {
+  return [
+    {
+      kind: 'doc',
+      key: 'meta/profile',
+      path: `users/${userId}/meta/profile`,
+      collection: 'meta',
+      docId: 'profile',
+    },
+    {
+      kind: 'doc',
+      key: 'meta/settings',
+      path: `users/${userId}/meta/settings`,
+      collection: 'meta',
+      docId: 'settings',
+    },
+    {
+      kind: 'collection',
+      key: 'semesters',
+      path: `users/${userId}/semesters`,
+      collection: 'semesters',
+    },
+    {
+      kind: 'collection',
+      key: 'subjects',
+      path: `users/${userId}/subjects`,
+      collection: 'subjects',
+    },
+    {
+      kind: 'collection',
+      key: 'timetableSlots',
+      path: `users/${userId}/timetableSlots`,
+      collection: 'timetableSlots',
+    },
+    {
+      kind: 'collection',
+      key: 'attendanceRecords',
+      path: `users/${userId}/attendanceRecords`,
+      collection: 'attendanceRecords',
+    },
+    {
+      kind: 'collection',
+      key: 'holidays',
+      path: `users/${userId}/holidays`,
+      collection: 'holidays',
+    },
+    {
+      kind: 'collection',
+      key: 'exceptions',
+      path: `users/${userId}/exceptions`,
+      collection: 'exceptions',
+    },
+  ];
+}
+
 /**
  * Listens for recent remote Cloud Firestore updates on the authenticated user's path
- * using updatedAt delta filters (avoiding redundant full-collection startup reads)
- * and surfaces auth/permission listener errors cleanly.
+ * using direct document listeners for meta/profile & meta/settings and updatedAt delta
+ * queries for subcollections (matching firestore.rules without opening wildcard collection queries).
  */
 export function subscribeToUserCloudUpdates(
   userId: string,
@@ -2246,67 +2320,82 @@ export function subscribeToUserCloudUpdates(
   onListenerError?: (classified: {
     kind: 'transient' | 'auth' | 'permanent';
     message: string;
+    code?: string;
   }) => void,
 ): Unsubscribe {
   const db = getFirebaseFirestore();
   if (!db) return () => {};
 
   let timer: ReturnType<typeof setTimeout> | null = null;
-  const settledCollections = new Set<string>();
+  const settledKeys = new Set<string>();
   const listenSinceISO = new Date(Date.now() - DELTA_SYNC_LOOKBACK_MS).toISOString();
 
-  const makeHandler =
-    (collectionKey: string) =>
-    (snapshot: {
-      metadata?: { hasPendingWrites?: boolean; fromCache?: boolean };
-      docChanges?: () => unknown[];
-    }) => {
-      if (!settledCollections.has(collectionKey)) {
-        settledCollections.add(collectionKey);
-        return;
-      }
-      if (snapshot.metadata?.hasPendingWrites) return;
-      if (activeSyncPromise !== null || activeCloudWritesCount > 0) return;
-      if (Date.now() - lastLocalCloudWriteAtMs < LOCAL_ECHO_SUPPRESSION_MS) return;
-      if (typeof snapshot.docChanges === 'function' && snapshot.docChanges().length === 0) {
-        return;
-      }
-
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        timer = null;
-        if (activeSyncPromise !== null || activeCloudWritesCount > 0) return;
-        if (Date.now() - lastLocalCloudWriteAtMs < LOCAL_ECHO_SUPPRESSION_MS) return;
-        onRemoteSignal();
-      }, 800);
-    };
-
-  const makeErrorHandler = (collectionKey: string) => (err: unknown) => {
-    const classified = classifyFirestoreSyncError(err, { operation: 'listen' });
-    if (classified.kind === 'transient') {
-      console.warn(`[FirestoreListener] Transient error on ${collectionKey}:`, classified.message);
+  const handleSnapshot = (key: string, fromCache: boolean, hasPendingWrites: boolean, hasChanges: boolean) => {
+    if (!settledKeys.has(key)) {
+      settledKeys.add(key);
       return;
     }
-    onListenerError?.(classified);
+    if (hasPendingWrites || fromCache) return;
+    if (activeSyncPromise !== null || activeCloudWritesCount > 0) return;
+    if (Date.now() - lastLocalCloudWriteAtMs < LOCAL_ECHO_SUPPRESSION_MS) return;
+    if (!hasChanges) return;
+
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      if (activeSyncPromise !== null || activeCloudWritesCount > 0) return;
+      if (Date.now() - lastLocalCloudWriteAtMs < LOCAL_ECHO_SUPPRESSION_MS) return;
+      onRemoteSignal();
+    }, 800);
   };
 
-  const watchedCollections = [
-    'meta',
-    'semesters',
-    'subjects',
-    'timetableSlots',
-    'attendanceRecords',
-    'holidays',
-    'exceptions',
-  ] as const;
+  const makeErrorHandler = (targetPath: string) => (err: unknown) => {
+    const classified = classifyFirestoreSyncError(err, { operation: 'listen' });
+    console.warn('[FirestoreListener] Error:', {
+      userId,
+      path: targetPath,
+      kind: classified.kind,
+      code: classified.code ?? 'unknown',
+    });
+    if (classified.kind === 'transient') {
+      return;
+    }
+    onListenerError?.({
+      ...classified,
+      message: `${classified.message} [${targetPath}]`,
+    });
+  };
 
-  const unsubs: Unsubscribe[] = watchedCollections.map((colName) =>
-    onSnapshot(
-      query(collection(db, 'users', userId, colName), where('updatedAt', '>', listenSinceISO)),
-      makeHandler(colName),
-      makeErrorHandler(colName),
-    ),
-  );
+  const specs = getWatchedCloudListenerSpecs(userId);
+  const unsubs: Unsubscribe[] = specs.map((spec) => {
+    if (spec.kind === 'doc') {
+      return onSnapshot(
+        doc(db, 'users', userId, 'meta', spec.docId),
+        (snap) => {
+          handleSnapshot(
+            spec.key,
+            Boolean(snap.metadata?.fromCache),
+            Boolean(snap.metadata?.hasPendingWrites),
+            snap.exists(),
+          );
+        },
+        makeErrorHandler(spec.path),
+      );
+    }
+    return onSnapshot(
+      query(collection(db, 'users', userId, spec.collection), where('updatedAt', '>', listenSinceISO)),
+      (snap) => {
+        const changes = typeof snap.docChanges === 'function' ? snap.docChanges().length > 0 : true;
+        handleSnapshot(
+          spec.key,
+          Boolean(snap.metadata?.fromCache),
+          Boolean(snap.metadata?.hasPendingWrites),
+          changes,
+        );
+      },
+      makeErrorHandler(spec.path),
+    );
+  });
 
   return () => {
     if (timer) clearTimeout(timer);

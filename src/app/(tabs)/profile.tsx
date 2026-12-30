@@ -58,7 +58,7 @@ export default function ProfileScreen() {
     conflictBackups,
     isFirebaseAvailable,
   } = useAttendanceSync();
-  const { notificationPreferences } = useAttendanceNotifications();
+  const { notificationPreferences, otaUpdate } = useAttendanceNotifications();
   const {
     saveProfile,
     updateSettings,
@@ -71,6 +71,8 @@ export default function ProfileScreen() {
     syncNow,
     retryFailedSync,
     resolveRecordConflict,
+    checkForAppUpdate,
+    setUpdateModalVisible,
   } = useAttendanceActions();
 
   useEffect(() => {
@@ -291,15 +293,17 @@ export default function ProfileScreen() {
 
   const syncLabel =
     syncStatus.status === "synced"
-      ? "All synced"
+      ? "Synced"
       : syncStatus.status === "syncing"
         ? "Syncing"
         : syncStatus.status === "auth-required"
           ? "Sign in again"
           : syncStatus.status === "offline"
-            ? "Offline"
+            ? syncStatus.pendingCount > 0
+              ? "Pending Changes"
+              : "Waiting for Internet"
             : syncStatus.status === "error"
-              ? "Sync failed"
+              ? "Sync Failed"
               : "Local Only";
 
   const showSyncDetails = () => {
@@ -323,13 +327,14 @@ export default function ProfileScreen() {
       `Failed: ${syncStatus.failedPermanentCount}`,
       `Merged: ${syncStatus.conflictsResolved}`,
       `Last Synced: ${syncStatus.lastSyncedAt ?? "never"}`,
+      `Next Auto Sync: ${syncStatus.nextAutoSyncAt ?? "when online"}`,
       `Error: ${syncStatus.lastError ?? "none"}`,
     ].join("\n");
 
-    Alert.alert("Sync Details", `${summaryText}\n\n${syncStatus.lastError ?? ""}`, [
+    Alert.alert("Sync Details", `${summaryText}\n\nLast Synced: ${syncStatus.lastSyncedAt ? new Date(syncStatus.lastSyncedAt).toLocaleString() : "Never"}\nNext Auto Sync: ${syncStatus.nextAutoSyncAt ? new Date(syncStatus.nextAutoSyncAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Pending"}\n\n${syncStatus.lastError ?? "No active sync errors."}`, [
       { text: "Close", style: "cancel" },
       {
-        text: "Copy / Share Debug Info",
+        text: "Copy Debug Information",
         onPress: () => {
           void Share.share({ message: debugPayload });
         },
@@ -454,6 +459,28 @@ export default function ProfileScreen() {
                 />
               ) : null}
             </View>
+            <View style={{ gap: 2 }}>
+              <Text style={[styles.prefSub, { color: p.textMuted }]}>
+                Last successful sync:{" "}
+                {syncStatus.lastSyncedAt
+                  ? new Date(syncStatus.lastSyncedAt).toLocaleString([], {
+                      month: "short",
+                      day: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })
+                  : "Not synced yet"}
+              </Text>
+              <Text style={[styles.prefSub, { color: p.textMuted }]}>
+                Next eligible auto sync:{" "}
+                {syncStatus.nextAutoSyncAt
+                  ? new Date(syncStatus.nextAutoSyncAt).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })
+                  : "When online (every ~2.5h)"}
+              </Text>
+            </View>
             {syncStatus.lastError ? (
               <View style={{ gap: 6 }}>
                 <Text
@@ -468,21 +495,21 @@ export default function ProfileScreen() {
                     re-upload it safely without losing local data.
                   </Text>
                 ) : null}
-                <View style={{ flexDirection: "row", gap: 12 }}>
-                  <Pressable onPress={showSyncDetails}>
-                    <Text
-                      style={{
-                        color: p.primary,
-                        fontSize: 12,
-                        fontWeight: "700",
-                      }}
-                    >
-                      Details / Copy debug info
-                    </Text>
-                  </Pressable>
-                </View>
               </View>
             ) : null}
+            <View style={{ flexDirection: "row", gap: 12 }}>
+              <Pressable onPress={showSyncDetails}>
+                <Text
+                  style={{
+                    color: p.primary,
+                    fontSize: 12,
+                    fontWeight: "700",
+                  }}
+                >
+                  View Sync Details / Copy Debug Info
+                </Text>
+              </Pressable>
+            </View>
             {syncStatus.status === "auth-required" ? (
               <ActionButton
                 title="Please sign in again"
@@ -638,13 +665,13 @@ export default function ProfileScreen() {
             style={[
               styles.switchRow,
               idx > 0 && {
-                borderTopWidth: 1,
+                borderTopWidth: StyleSheet.hairlineWidth,
                 borderTopColor: p.border,
                 paddingTop: 12,
               },
             ]}
           >
-            <View style={{ flex: 1, gap: 2 }}>
+            <View style={{ flex: 1, gap: 2, paddingRight: 12 }}>
               <Text style={[styles.prefTitle, { color: p.text }]}>
                 {pref.title}
               </Text>
@@ -667,32 +694,129 @@ export default function ProfileScreen() {
                 });
               }}
               trackColor={{ false: p.border, true: p.primary }}
+              thumbColor={
+                Platform.OS === "android"
+                  ? notificationPreferences[pref.key]
+                    ? p.accent
+                    : p.cardMuted
+                  : undefined
+              }
             />
           </View>
         ))}
       </Card>
 
+      {/* App Updates */}
+      <SectionTitle title="App Updates" />
+      <Card style={{ gap: 12 }}>
+        <View style={styles.switchRow}>
+          <View style={{ flex: 1, gap: 2, paddingRight: 12 }}>
+            <Text style={[styles.prefTitle, { color: p.text }]}>
+              AttendanceOS v{Constants.expoConfig?.version ?? "1.0.0"}
+            </Text>
+            <Text style={[styles.prefSub, { color: p.textMuted }]}>
+              {otaUpdate.status === "ready"
+                ? "Update downloaded and ready to apply"
+                : otaUpdate.status === "available"
+                  ? `New release available: ${otaUpdate.releaseNote.releaseLabel}`
+                  : otaUpdate.status === "checking"
+                    ? "Checking for updates..."
+                    : otaUpdate.status === "error"
+                      ? "Could not check for updates right now"
+                      : "Checks automatically on launch"}
+            </Text>
+          </View>
+          <Badge
+            label={
+              otaUpdate.status === "ready"
+                ? "Ready"
+                : otaUpdate.status === "available"
+                  ? "Available"
+                  : otaUpdate.status === "checking"
+                    ? "Checking"
+                    : otaUpdate.status === "error"
+                      ? "Error"
+                      : "Current"
+            }
+            tone={
+              otaUpdate.status === "ready"
+                ? "success"
+                : otaUpdate.status === "available"
+                  ? "warning"
+                  : otaUpdate.status === "error"
+                    ? "danger"
+                    : "neutral"
+            }
+          />
+        </View>
+        <ActionButton
+          title={
+            otaUpdate.status === "checking"
+              ? "Checking for Updates..."
+              : "Check for Updates"
+          }
+          icon="refresh-outline"
+          variant="secondary"
+          disabled={otaUpdate.status === "checking"}
+          onPress={() => {
+            setUpdateModalVisible(true);
+            void checkForAppUpdate(true);
+          }}
+        />
+      </Card>
+
       {/* Backup & Data */}
       <SectionTitle title="Backup & Data" />
-      <Card style={{ gap: 10 }}>
-        <View style={styles.countsRow}>
-          <Badge label={`${state.subjects.length} Subjects`} tone="primary" />
-          <Badge label={`${state.slots.length} Slots`} tone="neutral" />
-          <Badge
-            label={`${state.attendanceRecords.length} Records`}
-            tone="success"
-          />
+      <Card style={{ gap: 12 }}>
+        <View
+          style={{
+            flexDirection: "row",
+            borderRadius: 12,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: p.border,
+            backgroundColor: p.cardMuted,
+            overflow: "hidden",
+          }}
+        >
+          {[
+            { label: "Subjects", value: state.subjects.length },
+            { label: "Slots", value: state.slots.length },
+            { label: "Records", value: state.attendanceRecords.length },
+          ].map((stat, idx) => (
+            <View
+              key={stat.label}
+              style={[
+                {
+                  flex: 1,
+                  alignItems: "center",
+                  paddingVertical: 10,
+                  gap: 2,
+                },
+                idx > 0 && {
+                  borderLeftWidth: StyleSheet.hairlineWidth,
+                  borderLeftColor: p.border,
+                },
+              ]}
+            >
+              <Text style={{ fontSize: 16, fontWeight: "700", color: p.text }}>
+                {stat.value}
+              </Text>
+              <Text style={{ fontSize: 11, fontWeight: "600", color: p.textMuted }}>
+                {stat.label}
+              </Text>
+            </View>
+          ))}
         </View>
 
         <ActionButton
           title="Export JSON Backup"
-          icon="cloud-upload-outline"
+          icon="download-outline"
           variant="secondary"
           onPress={() => void handleExportBackup()}
         />
         <ActionButton
           title="Restore from JSON Backup"
-          icon="cloud-download-outline"
+          icon="cloud-upload-outline"
           variant="outline"
           onPress={() => setRestoreModal(true)}
         />
@@ -706,9 +830,9 @@ export default function ProfileScreen() {
 
       <Pressable
         onPress={handleVersionTap}
-        style={{ alignItems: "center", paddingVertical: 8 }}
+        style={{ alignItems: "center", paddingVertical: 12, marginTop: 4 }}
       >
-        <Text style={{ color: p.textMuted, fontSize: 12 }}>
+        <Text style={{ color: p.textMuted, fontSize: 12, fontWeight: "500" }}>
           AttendanceOS v{Constants.expoConfig?.version ?? "1.0.0"}
         </Text>
       </Pressable>

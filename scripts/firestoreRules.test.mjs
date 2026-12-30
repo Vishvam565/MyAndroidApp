@@ -643,3 +643,41 @@ test('clean full setDoc update succeeds even when legacy doc held unexpected fie
     ),
   );
 });
+
+test('devices/{deviceId} allows owner ExpoPushToken registration and blocks invalid/cross-user access', async () => {
+  const dbA = environment.authenticatedContext(ownerA).firestore();
+  const dbB = environment.authenticatedContext(ownerB).firestore();
+  const deviceRefA = doc(dbA, `users/${ownerA}/devices/dev-1`);
+  const t1 = '2026-12-26T10:00:00.000Z';
+
+  await assertSucceeds(
+    setDoc(deviceRefA, {
+      deviceId: 'dev-1',
+      ownerUid: ownerA,
+      expoPushToken: 'ExponentPushToken[valid-token-12345]',
+      platform: 'android',
+      appVersion: '1.0.0',
+      runtimeVersion: 'fingerprint',
+      channel: 'production',
+      enabled: true,
+      createdAt: t1,
+      updatedAt: t1,
+    }),
+  );
+
+  // Invalid token format rejected
+  await assertFails(
+    setDoc(doc(dbA, `users/${ownerA}/devices/dev-bad`), {
+      deviceId: 'dev-bad',
+      ownerUid: ownerA,
+      expoPushToken: 'not-an-expo-token',
+      platform: 'android',
+      enabled: true,
+      updatedAt: t1,
+    }),
+  );
+
+  // Cross-user read/write denied
+  await assertFails(getDoc(doc(dbB, `users/${ownerA}/devices/dev-1`)));
+  await assertFails(deleteDoc(doc(dbB, `users/${ownerA}/devices/dev-1`)));
+});

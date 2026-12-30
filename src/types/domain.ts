@@ -261,6 +261,7 @@ export interface SyncStatusSnapshot {
   failedPermanentCount: number;
   unresolvedConflictsCount: number;
   lastSyncedAt: ISOTimestamp | null;
+  nextAutoSyncAt?: ISOTimestamp | null;
   conflictsResolved: number;
   lastError: string | null;
 }

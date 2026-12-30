@@ -312,6 +312,28 @@ service cloud.firestore {
         && (!( 'deletedAt' in data) || isAppIsoTimestamp(data.deletedAt));
     }
 
+    function validDeviceToken(data, deviceId, userId) {
+      return hasOnlyRequiredFields(
+          data,
+          ['deviceId', 'ownerUid', 'expoPushToken', 'platform', 'appVersion',
+           'runtimeVersion', 'channel', 'enabled', 'createdAt', 'updatedAt'],
+          ['deviceId', 'ownerUid', 'expoPushToken', 'platform', 'enabled',
+           'updatedAt'])
+        && data.deviceId == deviceId
+        && isShortString(data.deviceId, 1, 128)
+        && data.ownerUid == userId
+        && isShortString(data.expoPushToken, 10, 256)
+        && (data.expoPushToken.matches('^ExponentPushToken\\[.+\\]$')
+          || data.expoPushToken.matches('^ExpoPushToken\\[.+\\]$'))
+        && data.platform in ['android', 'ios', 'web']
+        && data.enabled is bool
+        && isOptionalString(data, 'appVersion', 32)
+        && isOptionalString(data, 'runtimeVersion', 128)
+        && isOptionalString(data, 'channel', 64)
+        && (!( 'createdAt' in data) || isAppIsoTimestamp(data.createdAt))
+        && isAppIsoTimestamp(data.updatedAt);
+    }
+
     match /users/{userId} {
       allow read: if isOwner(userId);
       allow write: if false;
@@ -418,6 +440,16 @@ service cloud.firestore {
           && validSyncMetadataOnUpdate(request.resource.data, userId)
           && createdAtUnchanged(request.resource.data)
           && validException(request.resource.data, exceptionId);
+        allow delete: if isOwner(userId);
+      }
+
+      match /devices/{deviceId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && validDeviceToken(request.resource.data, deviceId, userId);
+        allow update: if isOwner(userId)
+          && validDeviceToken(request.resource.data, deviceId, userId)
+          && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
         allow delete: if isOwner(userId);
       }
     }

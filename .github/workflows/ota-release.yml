@@ -1,0 +1,126 @@
+name: Production OTA Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      force_ota:
+        description: "Publish OTA even if native/app.json files changed"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+concurrency:
+  group: production-ota-release
+  cancel-in-progress: false
+
+jobs:
+  validate-and-publish-ota:
+    name: Validate & Publish Production OTA
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    env:
+      EXPO_NO_TELEMETRY: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript check
+        run: npx tsc --noEmit -p tsconfig.json
+
+      - name: Run ESLint
+        run: npx eslint src scripts
+
+      - name: Run Vitest & Node.js tests
+        run: npm test
+
+      - name: Validate Expo configuration
+        run: npx expo config --type public --json > /dev/null
+
+      - name: Verify production EAS Update configuration
+        run: |
+          node -e '
+            const fs = require("fs");
+            const app = JSON.parse(fs.readFileSync("app.json", "utf8")).expo;
+            const eas = JSON.parse(fs.readFileSync("eas.json", "utf8"));
+            if (!app.extra?.eas?.projectId) throw new Error("Missing EAS projectId");
+            if (!app.updates?.url) throw new Error("Missing updates.url");
+            if (app.runtimeVersion?.policy !== "fingerprint") {
+              throw new Error("Expected runtimeVersion.policy === fingerprint");
+            }
+            if (eas.build?.production?.channel !== "production") {
+              throw new Error("eas.json production channel mismatch");
+            }
+            if (eas.build?.production?.environment !== "production") {
+              throw new Error("eas.json production environment mismatch");
+            }
+            console.log("Verified EAS config:", {
+              projectId: app.extra.eas.projectId,
+              updatesUrl: app.updates.url,
+              runtimePolicy: app.runtimeVersion.policy,
+              channel: eas.build.production.channel,
+            });
+          '
+
+      - name: Check for native Android changes
+        id: native_guard
+        run: |
+          CHANGED=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo "")
+          echo "Changed files:"
+          echo "$CHANGED"
+          REQUIRES_APK="false"
+          if echo "$CHANGED" | grep -qE '^(app\.json|eas\.json|package\.json)$'; then
+            REQUIRES_APK="true"
+          fi
+          if [ "$REQUIRES_APK" = "true" ] && [ "${{ github.event.inputs.force_ota }}" != "true" ]; then
+            echo "requires_apk=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::Native config or dependencies (app.json/eas.json/package.json) changed. Build a new APK with 'eas build --profile production-apk --platform android' instead of publishing OTA."
+          else
+            echo "requires_apk=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Extract release metadata
+        id: release
+        run: |
+          node -e '
+            const fs = require("fs");
+            const src = fs.readFileSync("src/services/releaseNotes.ts", "utf8");
+            const id = (src.match(/releaseId:\s*\x27([^\x27]+)\x27/) || [])[1] || process.env.GITHUB_SHA.slice(0, 8);
+            const title = (src.match(/releaseTitle:\s*\x27([^\x27]+)\x27/) || [])[1] || "AttendanceOS Update";
+            const msg = `${title} (${id})`;
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `release_id=${id}\nrelease_title=${title}\nmessage=${msg}\n`);
+          '
+
+      - name: Publish EAS OTA Update (production channel)
+        if: steps.native_guard.outputs.requires_apk != 'true' && env.EXPO_TOKEN != ''
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          npx eas-cli@latest update \
+            --channel production \
+            --environment production \
+            --non-interactive \
+            --message "${{ steps.release.outputs.message }}"
+
+      - name: Send Android release push notifications
+        if: steps.native_guard.outputs.requires_apk != 'true' && env.EXPO_TOKEN != '' && env.FIREBASE_SERVICE_ACCOUNT_JSON != ''
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: node scripts/sendReleasePushNotification.mjs
