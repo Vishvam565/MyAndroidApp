@@ -109,10 +109,14 @@ jobs:
           '
 
       - name: Publish EAS OTA Update (production channel)
-        if: steps.native_guard.outputs.requires_apk != 'true' && env.EXPO_TOKEN != ''
+        if: steps.native_guard.outputs.requires_apk != 'true'
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
+          if [ -z "${EXPO_TOKEN:-}" ]; then
+            echo "::warning::EXPO_TOKEN secret is not set; skipping EAS OTA publish."
+            exit 0
+          fi
           npx eas-cli@latest update \
             --channel production \
             --environment production \
@@ -120,7 +124,13 @@ jobs:
             --message "${{ steps.release.outputs.message }}"
 
       - name: Send Android release push notifications
-        if: steps.native_guard.outputs.requires_apk != 'true' && env.EXPO_TOKEN != '' && env.FIREBASE_SERVICE_ACCOUNT_JSON != ''
+        if: steps.native_guard.outputs.requires_apk != 'true'
         env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
-        run: node scripts/sendReleasePushNotification.mjs
+        run: |
+          if [ -z "${EXPO_TOKEN:-}" ] || [ -z "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" ]; then
+            echo "::notice::EXPO_TOKEN or FIREBASE_SERVICE_ACCOUNT_JSON is not set; skipping push notifications."
+            exit 0
+          fi
+          node scripts/sendReleasePushNotification.mjs
