@@ -61,6 +61,7 @@ function formatNotificationTime(iso: string): string {
 
 export default function NotificationsScreen() {
   const p = useAppPalette();
+  const cardBorderColor = p.mode === "dark" ? "#343D31" : "#D8E0D2";
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { notifications, unreadNotificationCount } = useAttendanceNotifications();
@@ -154,8 +155,8 @@ export default function NotificationsScreen() {
           style={[
             styles.summaryBar,
             {
-              backgroundColor: p.cardMuted,
-              borderColor: p.border,
+              backgroundColor: p.card,
+              borderColor: cardBorderColor,
             },
           ]}
         >
@@ -169,8 +170,8 @@ export default function NotificationsScreen() {
               style={[
                 styles.summaryCell,
                 idx > 0 && {
-                  borderLeftWidth: StyleSheet.hairlineWidth,
-                  borderLeftColor: p.border,
+                  borderLeftWidth: 1,
+                  borderLeftColor: cardBorderColor,
                 },
               ]}
             >
@@ -194,8 +195,11 @@ export default function NotificationsScreen() {
               styles.bulkBtn,
               {
                 backgroundColor: p.card,
-                borderColor: p.border,
-                opacity: unreadNotificationCount === 0 ? 0.45 : pressed ? 0.8 : 1,
+                borderColor:
+                  unreadNotificationCount > 0 && p.mode === "light"
+                    ? "#C7D8BA"
+                    : cardBorderColor,
+                opacity: unreadNotificationCount === 0 ? 0.48 : pressed ? 0.8 : 1,
               },
             ]}
           >
@@ -225,8 +229,8 @@ export default function NotificationsScreen() {
               styles.bulkBtn,
               {
                 backgroundColor: p.card,
-                borderColor: p.border,
-                opacity: notifications.length === 0 ? 0.45 : pressed ? 0.8 : 1,
+                borderColor: cardBorderColor,
+                opacity: notifications.length === 0 ? 0.48 : pressed ? 0.8 : 1,
               },
             ]}
           >
@@ -250,6 +254,7 @@ export default function NotificationsScreen() {
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          style={styles.filterScroll}
           contentContainerStyle={styles.filterStrip}
         >
           <Chip
@@ -273,6 +278,7 @@ export default function NotificationsScreen() {
     ),
     [
       p,
+      cardBorderColor,
       notifications.length,
       unreadNotificationCount,
       readCount,
@@ -305,10 +311,10 @@ export default function NotificationsScreen() {
           accessibilityRole="button"
           onPress={() => handleOpenNotification(item)}
           style={({ pressed }) => [
-            styles.row,
+            styles.card,
             {
-              backgroundColor: pressed ? p.cardMuted : p.background,
-              borderBottomColor: p.border,
+              backgroundColor: pressed ? p.cardMuted : p.card,
+              borderColor: cardBorderColor,
             },
           ]}
         >
@@ -370,14 +376,17 @@ export default function NotificationsScreen() {
         </Pressable>
       );
     },
-    [p, handleOpenNotification, deleteNotification],
+    [p, cardBorderColor, handleOpenNotification, deleteNotification],
   );
+
+  const renderSeparator = useCallback(() => <View style={styles.cardSeparator} />, []);
 
   return (
     <FlatList
       data={filteredNotifications}
       keyExtractor={(item) => item.id}
       renderItem={renderItem}
+      ItemSeparatorComponent={renderSeparator}
       ListHeaderComponent={listHeader}
       ListEmptyComponent={
         <View style={styles.emptyWrap}>
@@ -409,7 +418,6 @@ export default function NotificationsScreen() {
         styles.listContent,
         { paddingBottom: Math.max(24, insets.bottom + 16) },
       ]}
-      removeClippedSubviews
     />
   );
 }
@@ -421,19 +429,20 @@ const styles = StyleSheet.create({
   headerBlock: {
     paddingHorizontal: SPACING.lg,
     paddingTop: SPACING.md,
-    paddingBottom: SPACING.sm,
+    paddingBottom: SPACING.md,
     gap: SPACING.md,
   },
   summaryBar: {
     flexDirection: "row",
-    borderRadius: RADII.button,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: "hidden",
+    borderRadius: RADII.card,
+    borderWidth: 1,
+    paddingVertical: 12,
   },
   summaryCell: {
     flex: 1,
     alignItems: "center",
-    paddingVertical: 10,
+    justifyContent: "center",
+    paddingVertical: 2,
     gap: 2,
   },
   summaryValue: {
@@ -450,9 +459,9 @@ const styles = StyleSheet.create({
   },
   bulkBtn: {
     flex: 1,
-    minHeight: 40,
+    minHeight: 42,
     borderRadius: RADII.button,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: 1,
     paddingHorizontal: SPACING.md,
     flexDirection: "row",
     alignItems: "center",
@@ -463,17 +472,26 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
   },
+  filterScroll: {
+    marginHorizontal: -SPACING.lg,
+  },
   filterStrip: {
+    paddingHorizontal: SPACING.lg,
     gap: SPACING.sm,
     paddingVertical: 2,
   },
-  row: {
+  cardSeparator: {
+    height: SPACING.sm,
+  },
+  card: {
     flexDirection: "row",
     alignItems: "flex-start",
     gap: SPACING.md,
-    paddingHorizontal: SPACING.lg,
-    paddingVertical: 13,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    marginHorizontal: SPACING.lg,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: RADII.card,
+    borderWidth: 1,
   },
   iconWrap: {
     width: 34,
