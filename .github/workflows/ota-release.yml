@@ -113,10 +113,12 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
-          if [ -z "${EXPO_TOKEN:-}" ]; then
+          EXPO_TOKEN="$(printf '%s' "${EXPO_TOKEN:-}" | tr -d '\r\n')"
+          if [ -z "$EXPO_TOKEN" ]; then
             echo "::warning::EXPO_TOKEN secret is not set; skipping EAS OTA publish."
             exit 0
           fi
+          export EXPO_TOKEN
           npx eas-cli@latest update \
             --channel production \
             --environment production \
