@@ -117,7 +117,13 @@ jobs:
             echo "::warning::EXPO_TOKEN secret is not set; skipping EAS OTA publish."
             exit 0
           fi
+          echo "Verifying EXPO_TOKEN authentication..."
+          if ! npx eas-cli@latest whoami --non-interactive; then
+            echo "::error::EXPO_TOKEN authentication failed. Update the EXPO_TOKEN GitHub secret with a valid Expo Access Token for @vishvam_modiiiiii."
+            exit 1
+          fi
           npx eas-cli@latest update \
+            --platform android \
             --channel production \
             --environment production \
             --non-interactive \
