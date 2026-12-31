@@ -94,21 +94,4 @@ export function getFirebaseFirestore(): Firestore | null {
   return cachedDb;
 }
 
-/**
- * Web-only Analytics initializer. Native Android/iOS builds skip firebase/analytics
- * because it relies on browser DOM/cookie APIs unsupported in React Native.
- */
-export async function initWebAnalyticsSafely(): Promise<void> {
-  if (Platform.OS !== 'web') return;
-  const app = getFirebaseApp();
-  if (!app || !firebaseConfig.measurementId) return;
-
-  try {
-    const analytics = await import('firebase/analytics');
-    if (await analytics.isSupported()) {
-      analytics.getAnalytics(app);
-    }
-  } catch {
-    // Analytics is optional and must never block offline or core attendance flows.
-  }
-}
+export { initWebAnalyticsSafely } from './firebaseAnalytics';
