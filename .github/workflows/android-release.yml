@@ -76,6 +76,8 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
+          EXPO_TOKEN="$(printf '%s' "${EXPO_TOKEN:-}" | tr -d '[:space:]')"
+          export EXPO_TOKEN
           npx eas-cli@latest build \
             --profile production-apk \
             --platform android \
